@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -8,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"time"
 
@@ -41,24 +41,42 @@ func (s *Server) routesHandler() http.Handler {
 	mux.HandleFunc("POST /api/routes/{id}/enable", s.handleEnableRoute)
 	mux.HandleFunc("POST /api/routes/{id}/disable", s.handleDisableRoute)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, r)
-		if rec.Code >= 400 && !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+		bw := &bufferedWriter{header: w.Header()}
+		mux.ServeHTTP(bw, r)
+		if bw.status >= 400 && !strings.Contains(bw.header.Get("Content-Type"), "application/json") {
 			code := "NOT_FOUND"
-			if rec.Code == http.StatusMethodNotAllowed {
+			if bw.status == http.StatusMethodNotAllowed {
 				code = "METHOD_NOT_ALLOWED"
 			}
-			writeAPIError(w, rec.Code, code, http.StatusText(rec.Code))
+			writeAPIError(w, bw.status, code, http.StatusText(bw.status))
 			return
 		}
-		for key, values := range rec.Header() {
-			for _, value := range values {
-				w.Header().Add(key, value)
-			}
-		}
-		w.WriteHeader(rec.Code)
-		_, _ = w.Write(rec.Body.Bytes())
+		w.WriteHeader(bw.status)
+		_, _ = w.Write(bw.body.Bytes())
 	})
+}
+
+// bufferedWriter defers status and body writes so ServeMux-generated
+// plain-text 404/405 responses can be replaced with JSON envelopes.
+type bufferedWriter struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (w *bufferedWriter) Header() http.Header { return w.header }
+
+func (w *bufferedWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+}
+
+func (w *bufferedWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.body.Write(p)
 }
 
 func writeJSON(w http.ResponseWriter, status int, env Envelope) {
@@ -234,8 +252,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 		return false
 	}
 	var extra any
-	if err := decoder.Decode(&extra); err == nil {
-		writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "multiple JSON values in request body")
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", "multiple JSON values in request body")
+		} else {
+			writeAPIError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+		}
 		return false
 	}
 	return true

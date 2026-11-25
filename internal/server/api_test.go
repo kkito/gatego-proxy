@@ -54,7 +54,7 @@ func (h *testHarness) request(t *testing.T, method, target string, body any) *ht
 	return rec
 }
 
-func decodeEnvelope[T any](t *testing.T, rec *httptest.ResponseRecorder) Envelope {
+func decodeEnvelope(t *testing.T, rec *httptest.ResponseRecorder) Envelope {
 	t.Helper()
 	var env Envelope
 	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
@@ -78,7 +78,7 @@ func decodeData[T any](t *testing.T, env Envelope) T {
 
 func apiError(t *testing.T, rec *httptest.ResponseRecorder) *APIError {
 	t.Helper()
-	env := decodeEnvelope[any](t, rec)
+	env := decodeEnvelope(t, rec)
 	if env.OK || env.Error == nil {
 		t.Fatalf("expected error envelope, got %+v (status %d)", env, rec.Code)
 	}
@@ -105,7 +105,7 @@ func TestHealth(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	env := decodeEnvelope[any](t, rec)
+	env := decodeEnvelope(t, rec)
 	if !env.OK {
 		t.Fatalf("envelope OK = false: %+v", env)
 	}
@@ -117,7 +117,7 @@ func TestCreateRouteUpdatesManagerAndRouter(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
-	env := decodeEnvelope[config.Route](t, rec)
+	env := decodeEnvelope(t, rec)
 	if !env.OK {
 		t.Fatalf("envelope OK = false: %+v", env)
 	}
@@ -154,7 +154,7 @@ func TestDuplicateDomain(t *testing.T) {
 
 func TestAllRouteEndpoints(t *testing.T) {
 	h := newTestHarness(t)
-	created := decodeData[config.Route](t, decodeEnvelope[config.Route](t,
+	created := decodeData[config.Route](t, decodeEnvelope(t,
 		h.request(t, http.MethodPost, "/api/routes", newRoute("a.test"))))
 	id := created.ID
 
@@ -162,7 +162,7 @@ func TestAllRouteEndpoints(t *testing.T) {
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("list status = %d", listRec.Code)
 	}
-	list := decodeData[[]config.Route](t, decodeEnvelope[[]config.Route](t, listRec))
+	list := decodeData[[]config.Route](t, decodeEnvelope(t, listRec))
 	if len(list) != 1 || list[0].ID != id {
 		t.Fatalf("list = %+v, want created route", list)
 	}
@@ -171,7 +171,7 @@ func TestAllRouteEndpoints(t *testing.T) {
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("get status = %d; body=%s", getRec.Code, getRec.Body.String())
 	}
-	got := decodeData[config.Route](t, decodeEnvelope[config.Route](t, getRec))
+	got := decodeData[config.Route](t, decodeEnvelope(t, getRec))
 	if got.ID != id {
 		t.Fatalf("get ID = %q, want %q", got.ID, id)
 	}
@@ -183,7 +183,7 @@ func TestAllRouteEndpoints(t *testing.T) {
 	if putRec.Code != http.StatusOK {
 		t.Fatalf("put status = %d; body=%s", putRec.Code, putRec.Body.String())
 	}
-	putRoute := decodeData[config.Route](t, decodeEnvelope[config.Route](t, putRec))
+	putRoute := decodeData[config.Route](t, decodeEnvelope(t, putRec))
 	if putRoute.Name != "updated name" || putRoute.Target != "127.0.0.1:9090" {
 		t.Fatalf("put route = %+v", putRoute)
 	}
@@ -195,7 +195,7 @@ func TestAllRouteEndpoints(t *testing.T) {
 	if disableRec.Code != http.StatusOK {
 		t.Fatalf("disable status = %d; body=%s", disableRec.Code, disableRec.Body.String())
 	}
-	disabled := decodeData[config.Route](t, decodeEnvelope[config.Route](t, disableRec))
+	disabled := decodeData[config.Route](t, decodeEnvelope(t, disableRec))
 	if disabled.Enabled {
 		t.Fatal("disable returned enabled route")
 	}
@@ -207,7 +207,7 @@ func TestAllRouteEndpoints(t *testing.T) {
 	if enableRec.Code != http.StatusOK {
 		t.Fatalf("enable status = %d; body=%s", enableRec.Code, enableRec.Body.String())
 	}
-	enabled := decodeData[config.Route](t, decodeEnvelope[config.Route](t, enableRec))
+	enabled := decodeData[config.Route](t, decodeEnvelope(t, enableRec))
 	if !enabled.Enabled {
 		t.Fatal("enable returned disabled route")
 	}
@@ -219,7 +219,7 @@ func TestAllRouteEndpoints(t *testing.T) {
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("delete status = %d; body=%s", delRec.Code, delRec.Body.String())
 	}
-	deleted := decodeData[config.Route](t, decodeEnvelope[config.Route](t, delRec))
+	deleted := decodeData[config.Route](t, decodeEnvelope(t, delRec))
 	if deleted.ID != id {
 		t.Fatalf("deleted ID = %q, want %q", deleted.ID, id)
 	}
@@ -281,6 +281,22 @@ func TestInvalidJSON(t *testing.T) {
 	apiError(t, rec)
 }
 
+func TestTrailingMalformedJSON(t *testing.T) {
+	h := newTestHarness(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/routes", strings.NewReader(`{"name":"x"} trailing`))
+	rec := httptest.NewRecorder()
+	h.server.RoutesHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
+	}
+	if err := apiError(t, rec); err.Code != "INVALID_JSON" {
+		t.Fatalf("error code = %q, want INVALID_JSON", err.Code)
+	}
+	if routes := h.cfg.GetConfig().Routes; len(routes) != 0 {
+		t.Fatalf("manager routes = %+v, want empty", routes)
+	}
+}
+
 func TestValidationFailure(t *testing.T) {
 	h := newTestHarness(t)
 	bad := newRoute("bad.test")
@@ -316,7 +332,7 @@ func TestWrongMethodAndPath(t *testing.T) {
 
 func TestProxyHandlerReflectsDisableImmediately(t *testing.T) {
 	h := newTestHarness(t)
-	created := decodeData[config.Route](t, decodeEnvelope[config.Route](t,
+	created := decodeData[config.Route](t, decodeEnvelope(t,
 		h.request(t, http.MethodPost, "/api/routes", newRoute("proxy.test"))))
 
 	proxyHandler := h.server.ProxyHandler()
