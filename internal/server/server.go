@@ -1,0 +1,73 @@
+// Package server assembles the admin API and the proxy HTTP handlers.
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/kkito/gatego-proxy/internal/config"
+	"github.com/kkito/gatego-proxy/internal/proxy"
+	"github.com/kkito/gatego-proxy/internal/router"
+)
+
+// Server wires the shared configuration manager and router into HTTP handlers.
+type Server struct {
+	cfg *config.ConfigManager
+	r   *router.Router
+}
+
+// New returns a Server using cfg and r. The manager's onChange callback is
+// injected by the assembly layer when it constructs cfg; New does not replace
+// it.
+func New(cfg *config.ConfigManager, r *router.Router) *Server {
+	return &Server{cfg: cfg, r: r}
+}
+
+// RoutesHandler exposes the admin API only.
+func (s *Server) RoutesHandler() http.Handler {
+	return s.routesHandler()
+}
+
+// ProxyHandler forwards requests according to the live router.
+func (s *Server) ProxyHandler() http.Handler {
+	return proxy.NewHandler(s.r, nil)
+}
+
+// Run serves the proxy and admin listeners until ctx is cancelled or either
+// server fails. Shutdown is graceful, and the first non-ErrServerClosed error
+// is returned.
+func (s *Server) Run(ctx context.Context, proxyAddr, adminAddr string) error {
+	servers := []*http.Server{
+		{Addr: proxyAddr, Handler: s.ProxyHandler()},
+		{Addr: adminAddr, Handler: s.RoutesHandler()},
+	}
+	errCh := make(chan error, len(servers))
+	for _, srv := range servers {
+		go func(srv *http.Server) {
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+				return
+			}
+			errCh <- nil
+		}(srv)
+	}
+
+	select {
+	case err := <-errCh:
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, srv := range servers {
+			_ = srv.Shutdown(shutdownCtx)
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		for _, srv := range servers {
+			_ = srv.Shutdown(shutdownCtx)
+		}
+		return nil
+	}
+}
