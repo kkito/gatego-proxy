@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kkito/gatego-proxy/internal/config"
+	"github.com/kkito/gatego-proxy/internal/daemon"
 )
 
 func TestFlagDefaults(t *testing.T) {
@@ -60,12 +61,79 @@ func TestUnknownCommandFails(t *testing.T) {
 	}
 }
 
-func TestInternalDaemonFlagDispatchesWithoutFork(t *testing.T) {
-	old := version
-	t.Cleanup(func() { version = old })
-	version = "test-version"
-	if code := run([]string{internalDaemonFlag, "version"}, io.Discard); code != 0 {
-		t.Fatalf("__dispatch exit code = %d, want 0", code)
+func TestInternalDaemonFlagRejectsExplicitCommand(t *testing.T) {
+	for _, cmd := range []string{"version", "start", "daemon", "stop", "status", "bogus"} {
+		var out bytes.Buffer
+		if code := run([]string{internalDaemonFlag, cmd}, &out); code == 0 {
+			t.Errorf("__daemon %s returned 0, want rejection", cmd)
+		}
+	}
+}
+
+func TestDaemonSecondAttemptRejectedWhileLockHeld(t *testing.T) {
+	dir := t.TempDir()
+	lock, err := daemon.AcquireLock(dir, os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+
+	oldDir := configDir
+	t.Cleanup(func() { configDir = oldDir })
+	configDir = dir
+	var out bytes.Buffer
+	if code := run([]string{"-C", dir, "daemon"}, &out); code == 0 {
+		t.Fatal("second daemon attempt succeeded while lock held")
+	}
+	if !strings.Contains(strings.ToLower(out.String()), "lock") {
+		t.Fatalf("output = %q, want lock error", out.String())
+	}
+}
+
+func TestDaemonChildStartupFailureReapsAndRemovesPID(t *testing.T) {
+	dir := t.TempDir()
+	oldDir, oldSpawn, oldConfirm, oldWait := configDir, spawnDaemon, confirmDaemon, waitChild
+	t.Cleanup(func() { configDir, spawnDaemon, confirmDaemon, waitChild = oldDir, oldSpawn, oldConfirm, oldWait })
+	configDir = dir
+
+	waited := 0
+	spawnDaemon = func(info daemon.ProcessInfo) (*daemon.ProcessInfo, error) {
+		if err := daemon.WriteInfo(dir, info); err != nil {
+			t.Fatal(err)
+		}
+		return &info, nil
+	}
+	confirmDaemon = func(daemon.ProcessInfo) bool { return false }
+	waitChild = func() { waited++ }
+
+	var out bytes.Buffer
+	if code := run([]string{"-C", dir, "daemon"}, &out); code == 0 {
+		t.Fatal("daemon reported success for a child that exited early")
+	}
+	if waited == 0 {
+		t.Fatal("waitChild was not called after early child exit")
+	}
+	if _, err := os.Stat(daemon.PIDFilePath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("pidfile not removed after child failure: %v", err)
+	}
+}
+
+func TestDaemonChildStartupSuccess(t *testing.T) {
+	dir := t.TempDir()
+	oldDir, oldSpawn, oldConfirm, oldWait := configDir, spawnDaemon, confirmDaemon, waitChild
+	t.Cleanup(func() { configDir, spawnDaemon, confirmDaemon, waitChild = oldDir, oldSpawn, oldConfirm, oldWait })
+	configDir = dir
+
+	spawnDaemon = func(info daemon.ProcessInfo) (*daemon.ProcessInfo, error) { return &info, nil }
+	confirmDaemon = func(daemon.ProcessInfo) bool { return true }
+	waitChild = func() { t.Fatal("waitChild called for a healthy child") }
+
+	var out bytes.Buffer
+	if code := run([]string{"-C", dir, "daemon"}, &out); code != 0 {
+		t.Fatalf("daemon exit code = %d, output = %q", code, out.String())
+	}
+	if _, err := daemon.ReadPID(dir); err != nil {
+		t.Fatalf("pidfile missing after successful start: %v", err)
 	}
 }
 
@@ -93,6 +161,25 @@ func TestStatusStopped(t *testing.T) {
 	}
 	if !strings.Contains(strings.ToLower(out.String()), "stopped") {
 		t.Fatalf("status output = %q, want 'stopped'", out.String())
+	}
+}
+
+func TestStatusRejectsStaleIdentity(t *testing.T) {
+	dir := t.TempDir()
+	info, err := daemon.CurrentProcessInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := daemon.ProcessInfo{PID: info.PID, StartTime: info.StartTime + 1}
+	if err := daemon.WriteInfo(dir, stale); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run([]string{"-C", dir, "status"}, &out); code != 0 {
+		t.Fatalf("status exit code = %d", code)
+	}
+	if !strings.Contains(out.String(), "stopped") {
+		t.Fatalf("status accepted stale identity: %q", out.String())
 	}
 }
 

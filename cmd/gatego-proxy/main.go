@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +35,25 @@ var (
 	configDir string
 	proxyPort int
 	adminPort int
+)
+
+// Injectable helpers keep daemon lifecycle tests hermetic: no unit test
+// forks a real background process.
+var (
+	spawnDaemon   = defaultSpawnDaemon
+	confirmDaemon = func(info daemon.ProcessInfo) bool {
+		// Give a freshly forked child a short window to fail before
+		// reporting success.
+		deadline := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if !daemon.IsRunningInfo(info) {
+				return false
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		return daemon.IsRunningInfo(info)
+	}
+	waitChild = func() {}
 )
 
 func main() {
@@ -77,13 +95,16 @@ func run(args []string, out io.Writer) int {
 
 	fs := newFlagSet()
 	fs.SetOutput(out)
-	// Allow flags before or after the subcommand: flags come first, so move
-	// the subcommand (the first bare word that is not a flag value) to the
-	// front before parsing.
-	if err := fs.Parse(moveCommandFirst(args)); err != nil {
+	// Standard flag parsing consumes leading flags and stops at the
+	// subcommand; any flags after a subcommand become its positional args.
+	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	args = fs.Args()
+	if child && len(args) != 0 {
+		fmt.Fprintf(out, "%s flag does not accept a subcommand: %s\n", internalDaemonFlag, args[0])
+		return 2
+	}
 
 	if len(args) == 0 {
 		if child {
@@ -111,30 +132,6 @@ func run(args []string, out io.Writer) int {
 		fs.Usage()
 		return 2
 	}
-}
-
-// moveCommandFirst rotates args so the subcommand comes first, keeping each
-// flag adjacent to its value. It returns args unchanged when args is empty,
-// starts with a bare word, or contains no bare word at all.
-func moveCommandFirst(args []string) []string {
-	if len(args) == 0 || !strings.HasPrefix(args[0], "-") {
-		return args
-	}
-	// Flags registered by newFlagSet all take a value except none; every value
-	// here is either a plain string or a number, so a token that does not start
-	// with '-' but follows a value-taking flag belongs to that flag.
-	for i := 0; i < len(args); i++ {
-		tok := args[i]
-		if strings.HasPrefix(tok, "-") {
-			if !strings.Contains(tok, "=") {
-				i++ // skip this flag's value
-			}
-			continue
-		}
-		reordered := append([]string{tok}, append(append([]string{}, args[:i]...), args[i+1:]...)...)
-		return reordered
-	}
-	return args
 }
 
 // loadManager loads (or creates) the configuration and installs the router
@@ -205,35 +202,81 @@ func runDaemon(out io.Writer) int {
 	if cfgDir == "" {
 		cfgDir = config.DefaultDir()
 	}
-	if pid, err := daemon.ReadPID(cfgDir); err == nil && daemon.IsRunning(pid) {
-		fmt.Fprintf(out, "already running (pid %d)\n", pid)
+
+	// Serialize the running check, fork, and pidfile write. Without this
+	// lock two concurrent `daemon` calls could both fork and overwrite the
+	// pidfile, leaking a second process.
+	lock, err := daemon.AcquireLock(cfgDir, os.Getpid())
+	if err != nil {
+		fmt.Fprintf(out, "daemon lock: %v\n", err)
+		return 1
+	}
+	defer lock.Close()
+
+	if info, err := daemon.ReadInfo(cfgDir); err == nil && daemon.IsRunningInfo(info) {
+		fmt.Fprintf(out, "already running (pid %d)\n", info.PID)
 		return 1
 	}
 
+	child := daemon.ProcessInfo{PID: os.Getpid(), StartTime: 1}
+	info, err := spawnDaemon(child)
+	if err != nil {
+		fmt.Fprintf(out, "start daemon: %v\n", err)
+		return 1
+	}
+	if err := daemon.WriteInfo(cfgDir, *info); err != nil {
+		fmt.Fprintf(out, "write pidfile: %v\n", err)
+		return 1
+	}
+
+	if !confirmDaemon(*info) {
+		fmt.Fprintf(out, "daemon exited during startup\n")
+		waitChild()
+		if err := daemon.RemoveInfo(cfgDir); err != nil {
+			fmt.Fprintf(out, "remove pidfile: %v\n", err)
+		}
+		return 1
+	}
+	fmt.Fprintf(out, "started (pid %d)\n", info.PID)
+	return 0
+}
+
+// defaultSpawnDaemon forks the current binary as a detached child using the
+// internal start flag, and records the child's process identity.
+func defaultSpawnDaemon(_ daemon.ProcessInfo) (*daemon.ProcessInfo, error) {
 	exe, err := os.Executable()
 	if err != nil {
-		fmt.Fprintf(out, "resolve executable: %v\n", err)
-		return 1
+		return nil, err
 	}
-
-	childArgs := []string{internalDaemonFlag, "-C", cfgDir, "-p", fmt.Sprint(proxyPort), "--admin-port", fmt.Sprint(adminPort)}
+	childArgs := []string{internalDaemonFlag, "-C", configDir, "-p", fmt.Sprint(proxyPort), "--admin-port", fmt.Sprint(adminPort)}
 	cmd := exec.Command(exe, childArgs...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.Stdin = nil
 	if err := cmd.Start(); err != nil {
-		fmt.Fprintf(out, "start daemon: %v\n", err)
-		return 1
+		return nil, err
 	}
+	// Reap the child if anything below fails, so we never leave a zombie.
+	ok := false
+	defer func() {
+		if !ok {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
 
-	if err := daemon.WritePID(cfgDir, cmd.Process.Pid); err != nil {
-		fmt.Fprintf(out, "write pidfile: %v\n", err)
-		_ = cmd.Process.Kill()
-		return 1
+	info, err := daemonInfoForPID(cmd.Process.Pid)
+	if err != nil {
+		return nil, err
 	}
-	fmt.Fprintf(out, "started (pid %d)\n", cmd.Process.Pid)
-	return 0
+	ok = true
+	return &info, nil
+}
+
+// daemonInfoForPID is a variable so tests can substitute a fake identity.
+var daemonInfoForPID = func(pid int) (daemon.ProcessInfo, error) {
+	return daemon.InfoForPID(pid)
 }
 
 // runStop signals a running daemon and waits for it to exit.
@@ -242,37 +285,37 @@ func runStop(out io.Writer) int {
 	if cfgDir == "" {
 		cfgDir = config.DefaultDir()
 	}
-	pid, err := daemon.ReadPID(cfgDir)
+	info, err := daemon.ReadInfo(cfgDir)
 	if err != nil {
 		fmt.Fprintln(out, "not running")
 		return 1
 	}
-	if !daemon.IsRunning(pid) {
-		_ = daemon.RemovePID(cfgDir)
+	if !daemon.IsRunningInfo(info) {
+		_ = daemon.RemoveInfo(cfgDir)
 		fmt.Fprintln(out, "not running (stale pidfile removed)")
 		return 1
 	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+	if err := syscall.Kill(info.PID, syscall.SIGTERM); err != nil {
 		fmt.Fprintf(out, "signal daemon: %v\n", err)
 		return 1
 	}
-	if err := waitExit(pid, 10*time.Second); err != nil {
+	if err := waitExit(info, 10*time.Second); err != nil {
 		fmt.Fprintf(out, "wait for daemon: %v\n", err)
 		return 1
 	}
-	if err := daemon.RemovePID(cfgDir); err != nil {
+	if err := daemon.RemoveInfo(cfgDir); err != nil {
 		fmt.Fprintf(out, "remove pidfile: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(out, "stopped (pid %d)\n", pid)
+	fmt.Fprintf(out, "stopped (pid %d)\n", info.PID)
 	return 0
 }
 
 // waitExit polls until the process no longer exists or timeout elapses.
-func waitExit(pid int, timeout time.Duration) error {
+func waitExit(info daemon.ProcessInfo, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		if !daemon.IsRunning(pid) {
+		if !daemon.IsRunningInfo(info) {
 			return nil
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -286,11 +329,11 @@ func runStatus(out io.Writer) int {
 	if cfgDir == "" {
 		cfgDir = config.DefaultDir()
 	}
-	pid, err := daemon.ReadPID(cfgDir)
-	if err != nil || !daemon.IsRunning(pid) {
+	info, err := daemon.ReadInfo(cfgDir)
+	if err != nil || !daemon.IsRunningInfo(info) {
 		fmt.Fprintln(out, "stopped")
 		return 0
 	}
-	fmt.Fprintf(out, "running (pid %d)\n", pid)
+	fmt.Fprintf(out, "running (pid %d)\n", info.PID)
 	return 0
 }
