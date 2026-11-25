@@ -29,10 +29,11 @@ web-typecheck: web-deps
 	cd web && NODE_PATH=$(NPM_GLOBAL) tsc --noEmit
 
 # Unit tests only; E2E lives in internal/e2e with build tag e2e.
-test: web-build
+# Go unit tests do not depend on the web build; web has its own targets.
+test:
 	go test $(GO_PKGS)
 
-test-race: web-build
+test-race:
 	go test -race $(GO_PKGS)
 
 e2etest:
