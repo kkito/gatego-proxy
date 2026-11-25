@@ -40,7 +40,11 @@ var (
 // Injectable helpers keep daemon lifecycle tests hermetic: no unit test
 // forks a real background process.
 var (
-	spawnDaemon   = defaultSpawnDaemon
+	spawnDaemon = defaultSpawnDaemon
+	writeInfo   = daemon.WriteInfo
+	killChild   = func(info daemon.ProcessInfo) error {
+		return syscall.Kill(info.PID, syscall.SIGKILL)
+	}
 	confirmDaemon = func(info daemon.ProcessInfo) bool {
 		// Give a freshly forked child a short window to fail before
 		// reporting success.
@@ -224,8 +228,14 @@ func runDaemon(out io.Writer) int {
 		fmt.Fprintf(out, "start daemon: %v\n", err)
 		return 1
 	}
-	if err := daemon.WriteInfo(cfgDir, *info); err != nil {
+	if err := writeInfo(cfgDir, *info); err != nil {
 		fmt.Fprintf(out, "write pidfile: %v\n", err)
+		if killErr := killChild(*info); killErr != nil {
+			fmt.Fprintf(out, "kill child: %v\n", killErr)
+		}
+		if removeErr := daemon.RemoveInfo(cfgDir); removeErr != nil {
+			fmt.Fprintf(out, "remove pidfile: %v\n", removeErr)
+		}
 		return 1
 	}
 

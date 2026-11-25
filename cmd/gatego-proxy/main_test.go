@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -115,6 +116,48 @@ func TestDaemonChildStartupFailureReapsAndRemovesPID(t *testing.T) {
 	}
 	if _, err := os.Stat(daemon.PIDFilePath(dir)); !os.IsNotExist(err) {
 		t.Fatalf("pidfile not removed after child failure: %v", err)
+	}
+}
+
+func TestDaemonWriteInfoFailureKillsChildAndCleansState(t *testing.T) {
+	dir := t.TempDir()
+	oldDir, oldSpawn, oldConfirm, oldWrite, oldKill := configDir, spawnDaemon, confirmDaemon, writeInfo, killChild
+	t.Cleanup(func() {
+		configDir, spawnDaemon, confirmDaemon, writeInfo, killChild = oldDir, oldSpawn, oldConfirm, oldWrite, oldKill
+	})
+	configDir = dir
+
+	info := daemon.ProcessInfo{PID: 424242, StartTime: 7}
+	spawnDaemon = func(daemon.ProcessInfo) (*daemon.ProcessInfo, error) { return &info, nil }
+	writeInfo = func(string, daemon.ProcessInfo) error { return errors.New("disk full") }
+	confirmDaemon = func(daemon.ProcessInfo) bool {
+		t.Fatal("confirmDaemon called after failed pidfile write")
+		return false
+	}
+
+	killed := []daemon.ProcessInfo{}
+	killChild = func(i daemon.ProcessInfo) error {
+		killed = append(killed, i)
+		return nil
+	}
+
+	// Leave partial state behind to verify cleanup.
+	if err := daemon.WriteInfo(dir, info); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	if code := run([]string{"-C", dir, "daemon"}, &out); code == 0 {
+		t.Fatal("daemon reported success after failed pidfile write")
+	}
+	if len(killed) != 1 || killed[0] != info {
+		t.Fatalf("killChild calls = %+v, want one call for %+v", killed, info)
+	}
+	if _, err := os.Stat(daemon.PIDFilePath(dir)); !os.IsNotExist(err) {
+		t.Fatalf("pidfile not removed: %v", err)
+	}
+	if !strings.Contains(out.String(), "write pidfile") {
+		t.Fatalf("output = %q, want write pidfile error", out.String())
 	}
 }
 
