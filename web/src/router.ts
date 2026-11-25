@@ -1,8 +1,7 @@
 export type RouteListener = (path: string) => void
 
 const listeners = new Set<RouteListener>()
-let started = false
-let cleanupFn: (() => void) | undefined
+let active: { stop: () => void } | undefined
 
 function emit(): void {
   const path = currentPath()
@@ -42,22 +41,30 @@ function onClick(event: MouseEvent): void {
   navigate(url.pathname + url.search + url.hash)
 }
 
+/**
+ * Installs popstate/click handlers. Each call creates a fresh session so
+ * repeated start/stop cycles work and subscribers are never cleared by
+ * lifecycle cleanup. The returned function removes only this session's
+ * handlers; the newest session's cleanup is also available via stopRouter().
+ */
 export function startRouter(doc: Document = document, win: Window = window): () => void {
-  if (started) return () => {}
-  started = true
+  active?.stop()
   const onPop = (): void => emit()
   win.addEventListener('popstate', onPop)
   doc.addEventListener('click', onClick as EventListener)
-  cleanupFn = () => {
+  let stopped = false
+  const stop = (): void => {
+    if (stopped) return
+    stopped = true
     win.removeEventListener('popstate', onPop)
     doc.removeEventListener('click', onClick as EventListener)
-    listeners.clear()
-    started = false
-    cleanupFn = undefined
+    if (active?.stop === stop) active = undefined
   }
-  return cleanupFn
+  active = { stop }
+  return stop
 }
 
+/** Stops the most recently started router session without touching subscribers. */
 export function stopRouter(): void {
-  cleanupFn?.()
+  active?.stop()
 }

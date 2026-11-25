@@ -71,4 +71,25 @@ describe('router', () => {
     stop()
     unsubscribe()
   })
+
+  it('keeps subscribers across stop/start cycles and supports repeated starts', () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribe(listener)
+
+    const firstStop = startRouter()
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(listener).toHaveBeenCalledTimes(1)
+    firstStop()
+
+    const secondStop = startRouter()
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(listener).toHaveBeenCalledTimes(2)
+    secondStop()
+
+    const thirdStop = startRouter()
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    expect(listener).toHaveBeenCalledTimes(3)
+    thirdStop()
+    unsubscribe()
+  })
 })

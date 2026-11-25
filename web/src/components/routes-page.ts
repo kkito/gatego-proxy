@@ -56,8 +56,7 @@ export class RoutesPage extends LitElement {
   /** Reloads the list from the API so mutations take effect immediately. */
   async load(): Promise<void> {
     try {
-      const res = await fetchRoutes()
-      this.routes = res.data ?? []
+      this.routes = await fetchRoutes()
       this.error = ''
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err)

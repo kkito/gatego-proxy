@@ -38,19 +38,26 @@ describe('api', () => {
     vi.unstubAllGlobals()
   })
 
-  it('returns data from a successful envelope', async () => {
+  it('unwraps data from a successful envelope', async () => {
     vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: [route('a')] }))
-    const res = await api<Route[]>('/api/routes')
-    expect(res.ok).toBe(true)
-    expect(res.data?.[0]?.domain).toBe('a.test')
+    const data = await api<Route[]>('/api/routes')
+    expect(Array.isArray(data)).toBe(true)
+    expect(data[0]?.domain).toBe('a.test')
     expect(fetch).toHaveBeenCalledWith('/api/routes', undefined)
   })
 
-  it('throws the server error message on an error envelope', async () => {
+  it('throws the server error message and code on an error envelope', async () => {
     vi.mocked(fetch).mockResolvedValue(
       jsonResponse({ ok: false, error: { code: 'DUPLICATE_DOMAIN', message: 'duplicate domain' } }, 400),
     )
-    await expect(api('/api/routes')).rejects.toThrow('duplicate domain')
+    let caught: (Error & { code?: string }) | undefined
+    try {
+      await api('/api/routes')
+    } catch (err) {
+      caught = err as Error & { code?: string }
+    }
+    expect(caught?.message).toBe('duplicate domain')
+    expect(caught?.code).toBe('DUPLICATE_DOMAIN')
   })
 
   it('throws an HTTP status fallback when the error message is missing', async () => {
@@ -58,10 +65,11 @@ describe('api', () => {
     await expect(api('/api/routes')).rejects.toThrow('HTTP 503')
   })
 
-  it('posts a JSON body with the right method and headers', async () => {
-    vi.mocked(fetch).mockResolvedValue(jsonResponse({ ok: true, data: route('a') }))
+  it('posts a JSON body with the right method and headers and returns data', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: route('a') }))
     const body = { name: 'new', domain: 'a.test' }
-    await post('/api/routes', body)
+    const created = await post<Route>('/api/routes', body)
+    expect(created.id).toBe('a')
     expect(fetch).toHaveBeenCalledWith('/api/routes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -69,21 +77,28 @@ describe('api', () => {
     })
   })
 
-  it('wraps all route operations with the correct methods and URLs', async () => {
-    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: [route('a')] }))
-    await fetchRoutes()
+  it('route operations return unwrapped routes or arrays', async () => {
+    vi.mocked(fetch).mockImplementation(async (_input, opts) =>
+      jsonResponse({ ok: true, data: opts?.method ? route('a') : [route('a')] }),
+    )
+    const list = await fetchRoutes()
+    expect(Array.isArray(list)).toBe(true)
     expect(fetch).toHaveBeenLastCalledWith('/api/routes', undefined)
 
-    await createRoute({ domain: 'a.test' })
+    const created = await createRoute({ domain: 'a.test' })
+    expect(created).toMatchObject({ id: 'a' })
     expect(fetch).toHaveBeenLastCalledWith('/api/routes', expect.objectContaining({ method: 'POST' }))
 
-    await updateRoute('abc', { domain: 'b.test' })
+    const updated = await updateRoute('abc', { domain: 'b.test' })
+    expect(updated).toMatchObject({ id: 'a' })
     expect(fetch).toHaveBeenLastCalledWith('/api/routes/abc', expect.objectContaining({ method: 'PUT' }))
 
-    await deleteRoute('abc')
+    const deleted = await deleteRoute('abc')
+    expect(deleted).toMatchObject({ id: 'a' })
     expect(fetch).toHaveBeenLastCalledWith('/api/routes/abc', expect.objectContaining({ method: 'DELETE' }))
 
-    await setRouteEnabled('abc', true)
+    const enabled = await setRouteEnabled('abc', true)
+    expect(enabled).toMatchObject({ id: 'a' })
     expect(fetch).toHaveBeenLastCalledWith('/api/routes/abc/enable', expect.objectContaining({ method: 'POST' }))
     await setRouteEnabled('abc', false)
     expect(fetch).toHaveBeenLastCalledWith('/api/routes/abc/disable', expect.objectContaining({ method: 'POST' }))

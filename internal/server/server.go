@@ -33,6 +33,11 @@ func (s *Server) RoutesHandler() http.Handler {
 // AdminHandler serves the JSON API under /api/ and the embedded SPA at /.
 func (s *Server) AdminHandler() http.Handler {
 	mux := http.NewServeMux()
+	// Exact /api is part of the API namespace; never let it fall through to
+	// the static SPA handler. ServeMux redirects /api to /api/ for the API mux.
+	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/api/", http.StatusMovedPermanently)
+	})
 	mux.Handle("/api/", s.RoutesHandler())
 	mux.Handle("/", staticHandler())
 	return mux

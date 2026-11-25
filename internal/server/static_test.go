@@ -91,3 +91,15 @@ func TestAdminMuxServesAPIAndSPA(t *testing.T) {
 		t.Fatal("unknown /api path was swallowed by SPA fallback")
 	}
 }
+
+func TestAdminMuxHandlesExactAPIPath(t *testing.T) {
+	h := newTestHarness(t)
+	rec := httptest.NewRecorder()
+	h.server.AdminHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api", nil))
+	if rec.Code != http.StatusOK && rec.Code != http.StatusMovedPermanently && rec.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("GET /api: status = %d, want API redirect or JSON", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "<html") {
+		t.Fatalf("GET /api: got SPA fallback instead of API handling: %q", rec.Body.String())
+	}
+}

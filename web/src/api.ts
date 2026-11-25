@@ -4,6 +4,17 @@ export interface ApiEnvelope<T = unknown> {
   error?: { code?: string; message?: string }
 }
 
+/** Error thrown for a failed API envelope, preserving the server error code. */
+export class ApiError extends Error {
+  code?: string
+
+  constructor(message: string, code?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+  }
+}
+
 /** Route shape matching config.Route in the Go API. */
 export interface Route {
   id: string
@@ -20,16 +31,16 @@ export interface Route {
 /** Payload accepted by POST/PUT /api/routes. */
 export type RouteInput = Partial<Route>
 
-/** Performs a GET-style API call and unwraps the standard JSON envelope. */
-export async function api<T = unknown>(path: string, opts?: RequestInit): Promise<ApiEnvelope<T>> {
+/** Performs an API call, validates the envelope and returns its data. */
+export async function api<T = unknown>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(path, opts)
   const body = (await res.json()) as ApiEnvelope<T>
-  if (!body.ok) throw new Error(body.error?.message || `HTTP ${res.status}`)
-  return body
+  if (!body.ok) throw new ApiError(body.error?.message || `HTTP ${res.status}`, body.error?.code)
+  return body.data as T
 }
 
-/** Sends a JSON POST and unwraps the envelope. */
-export function post<T = unknown>(path: string, body: unknown): Promise<ApiEnvelope<T>> {
+/** Sends a JSON POST and returns the unwrapped response data. */
+export function post<T = unknown>(path: string, body: unknown): Promise<T> {
   return api<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -37,7 +48,7 @@ export function post<T = unknown>(path: string, body: unknown): Promise<ApiEnvel
   })
 }
 
-function jsonRequest<T>(method: string, path: string, body?: unknown): Promise<ApiEnvelope<T>> {
+function jsonRequest<T>(method: string, path: string, body?: unknown): Promise<T> {
   return api<T>(path, {
     method,
     headers: { 'Content-Type': 'application/json' },
@@ -45,23 +56,23 @@ function jsonRequest<T>(method: string, path: string, body?: unknown): Promise<A
   })
 }
 
-export function fetchRoutes(): Promise<ApiEnvelope<Route[]>> {
+export function fetchRoutes(): Promise<Route[]> {
   return api<Route[]>('/api/routes')
 }
 
-export function createRoute(input: RouteInput): Promise<ApiEnvelope<Route>> {
+export function createRoute(input: RouteInput): Promise<Route> {
   return post<Route>('/api/routes', input)
 }
 
-export function updateRoute(id: string, input: RouteInput): Promise<ApiEnvelope<Route>> {
+export function updateRoute(id: string, input: RouteInput): Promise<Route> {
   return jsonRequest<Route>('PUT', `/api/routes/${encodeURIComponent(id)}`, input)
 }
 
-export function deleteRoute(id: string): Promise<ApiEnvelope<Route>> {
+export function deleteRoute(id: string): Promise<Route> {
   return jsonRequest<Route>('DELETE', `/api/routes/${encodeURIComponent(id)}`)
 }
 
-export function setRouteEnabled(id: string, enabled: boolean): Promise<ApiEnvelope<Route>> {
+export function setRouteEnabled(id: string, enabled: boolean): Promise<Route> {
   const suffix = enabled ? 'enable' : 'disable'
   return jsonRequest<Route>('POST', `/api/routes/${encodeURIComponent(id)}/${suffix}`)
 }
