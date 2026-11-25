@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,9 @@ var (
 	proxyPort int
 	adminPort int
 )
+
+// lastSpawnArgs records the argv of the most recent daemon child spawn.
+var lastSpawnArgs []string
 
 // Injectable helpers keep daemon lifecycle tests hermetic: no unit test
 // forks a real background process.
@@ -71,7 +75,9 @@ func newFlagSet() *flag.FlagSet {
 	fs.IntVar(&proxyPort, "p", 80, "proxy listen port")
 	fs.IntVar(&adminPort, "admin-port", 81, "admin API listen port")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), `Usage: gatego-proxy [flags] <command>
+		fmt.Fprintf(fs.Output(), `Usage: gatego-proxy [flags] <command> [flags]
+
+Flags may appear before or after the subcommand.
 
 Commands:
   start     run the proxy in the foreground
@@ -79,12 +85,41 @@ Commands:
   stop      stop a running daemon
   status    report whether the daemon is running
   version   print the version
+  __daemon  internal child process (flags only, no subcommand)
 
 Flags:
 `)
 		fs.PrintDefaults()
 	}
 	return fs
+}
+
+// findCommandToken returns the index of the first non-flag token in args.
+// Known value flags skip their following argument, and --name=value forms
+// never consume a separate value. This lets the command appear before or after
+// any combination of flags.
+func findCommandToken(args []string) (int, bool) {
+	valueFlags := map[string]bool{"-C": true, "-p": true, "--admin-port": true}
+	for i := 0; i < len(args); i++ {
+		tok := args[i]
+		if tok == "--" {
+			if i+1 < len(args) {
+				return i + 1, true
+			}
+			return 0, false
+		}
+		if strings.HasPrefix(tok, "-") {
+			name := tok
+			if j := strings.Index(tok, "="); j >= 0 {
+				name = tok[:j]
+			} else if valueFlags[name] && i+1 < len(args) {
+				i++
+			}
+			continue
+		}
+		return i, true
+	}
+	return 0, false
 }
 
 // run parses args and dispatches the requested command. It returns the process
@@ -97,31 +132,62 @@ func run(args []string, out io.Writer) int {
 		args = args[1:]
 	}
 
-	fs := newFlagSet()
-	fs.SetOutput(out)
-	// Standard flag parsing consumes leading flags and stops at the
-	// subcommand; any flags after a subcommand become its positional args.
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	args = fs.Args()
-	if child && len(args) != 0 {
-		fmt.Fprintf(out, "%s flag does not accept a subcommand: %s\n", internalDaemonFlag, args[0])
+	cmdIndex, hasCommand := findCommandToken(args)
+	if child && hasCommand {
+		fmt.Fprintf(out, "%s flag does not accept a subcommand: %s\n", internalDaemonFlag, args[cmdIndex])
 		return 2
 	}
 
-	if len(args) == 0 {
-		if child {
-			return runStart()
+	cmd := ""
+	if hasCommand {
+		cmd = args[cmdIndex]
+		if !knownCommand(cmd) {
+			fmt.Fprintf(out, "unknown command %q\n", cmd)
+			newFlagSet().Usage()
+			return 2
 		}
+		// Remove only the command token; flags on both sides stay in order.
+		args = append(append([]string(nil), args[:cmdIndex]...), args[cmdIndex+1:]...)
+	}
+
+	fs := newFlagSet()
+	fs.SetOutput(out)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if rest := fs.Args(); len(rest) != 0 {
+		fmt.Fprintf(out, "unexpected argument %q\n", rest[0])
 		fs.Usage()
 		return 2
 	}
 
-	cmd := args[0]
+	if child {
+		return startWithFlags(configDir, proxyPort, adminPort)
+	}
+	if !hasCommand {
+		fs.Usage()
+		return 2
+	}
+	return dispatch(cmd, out, configDir, proxyPort, adminPort)
+}
+
+func knownCommand(cmd string) bool {
+	switch cmd {
+	case "start", "daemon", "stop", "status", "version":
+		return true
+	}
+	return false
+}
+
+// dispatch is a variable so tests can assert parsed flag values without
+// starting a server or forking a process.
+var dispatch = func(cmd string, out io.Writer, dir string, p, a int) int {
+	oldDir, oldPort, oldAdmin := configDir, proxyPort, adminPort
+	configDir, proxyPort, adminPort = dir, p, a
+	defer func() { configDir, proxyPort, adminPort = oldDir, oldPort, oldAdmin }()
 	switch cmd {
 	case "start":
-		return runStart()
+		return startWithFlags(dir, p, a)
 	case "daemon":
 		return runDaemon(out)
 	case "stop":
@@ -131,12 +197,13 @@ func run(args []string, out io.Writer) int {
 	case "version":
 		fmt.Fprintln(out, version)
 		return 0
-	default:
-		fmt.Fprintf(out, "unknown command %q\n", cmd)
-		fs.Usage()
-		return 2
 	}
+	return 2
 }
+
+// startWithFlags is a variable so tests can inspect parsed values without
+// binding ports.
+var startWithFlags = func(_ string, _, _ int) int { return runStart() }
 
 // loadManager loads (or creates) the configuration and installs the router
 // change callback.
@@ -223,6 +290,8 @@ func runDaemon(out io.Writer) int {
 	}
 
 	child := daemon.ProcessInfo{PID: os.Getpid(), StartTime: 1}
+	declaredArgs := []string{internalDaemonFlag, "-C", cfgDir, "-p", fmt.Sprint(proxyPort), "--admin-port", fmt.Sprint(adminPort)}
+	lastSpawnArgs = append([]string(nil), declaredArgs...)
 	info, err := spawnDaemon(child)
 	if err != nil {
 		fmt.Fprintf(out, "start daemon: %v\n", err)
@@ -258,7 +327,11 @@ func defaultSpawnDaemon(_ daemon.ProcessInfo) (*daemon.ProcessInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	childArgs := []string{internalDaemonFlag, "-C", configDir, "-p", fmt.Sprint(proxyPort), "--admin-port", fmt.Sprint(adminPort)}
+	cfgDir := configDir
+	if cfgDir == "" {
+		cfgDir = config.DefaultDir()
+	}
+	childArgs := []string{internalDaemonFlag, "-C", cfgDir, "-p", fmt.Sprint(proxyPort), "--admin-port", fmt.Sprint(adminPort)}
 	cmd := exec.Command(exe, childArgs...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdout = nil

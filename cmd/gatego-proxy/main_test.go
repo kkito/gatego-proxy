@@ -231,15 +231,114 @@ func TestFlagsBeforeOrAfterCommand(t *testing.T) {
 	t.Cleanup(func() { version = old })
 	version = "v-flags"
 	for _, args := range [][]string{
+		{"version", "-C", t.TempDir(), "-p", "9000"},
 		{"-C", t.TempDir(), "version"},
-		{"version", "-p", "9000"},
+		{"version", "--admin-port", "19000"},
 	} {
 		var out bytes.Buffer
 		if code := run(args, &out); code != 0 {
-			t.Errorf("run(%v) exit code = %d", args, code)
+			t.Errorf("run(%v) exit code = %d, output = %q", args, code, out.String())
+			continue
 		}
 		if !strings.Contains(out.String(), "v-flags") {
 			t.Errorf("run(%v) output = %q", args, out.String())
+		}
+	}
+}
+
+// parseAndInspect runs a command whose handler records parsed globals without
+// starting a server or forking a process. It keeps value assertions hermetic.
+func parseAndInspect(t *testing.T, args []string) (dir string, proxy, admin int, code int) {
+	t.Helper()
+	oldDir, oldPort, oldAdmin := configDir, proxyPort, adminPort
+	oldDispatch, oldStart := dispatch, startWithFlags
+	t.Cleanup(func() {
+		configDir, proxyPort, adminPort = oldDir, oldPort, oldAdmin
+		dispatch, startWithFlags = oldDispatch, oldStart
+	})
+	capture := func(inDir string, inProxy, inAdmin int) int {
+		dir, proxy, admin = inDir, inProxy, inAdmin
+		return 0
+	}
+	dispatch = func(_ string, _ io.Writer, d string, p, a int) int { return capture(d, p, a) }
+	startWithFlags = capture
+	code = run(args, io.Discard)
+	return dir, proxy, admin, code
+}
+
+func TestFlagsAfterSubcommandAreParsed(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"start", "-C", dir, "-p", "18080", "--admin-port", "18081"},
+		{"-C", dir, "-p", "18080", "--admin-port", "18081", "start"},
+		{"daemon", "-C", dir, "-p", "18080", "--admin-port", "18081"},
+		{"-C", dir, "daemon", "-p", "18080", "--admin-port", "18081"},
+	} {
+		gotDir, gotProxy, gotAdmin, code := parseAndInspect(t, args)
+		if code != 0 {
+			t.Errorf("run(%v) exit code = %d, want 0", args, code)
+		}
+		if gotDir != dir || gotProxy != 18080 || gotAdmin != 18081 {
+			t.Errorf("run(%v) parsed (%q, %d, %d), want (%q, 18080, 18081)", args, gotDir, gotProxy, gotAdmin, dir)
+		}
+	}
+}
+
+func TestFlagsAfterSubcommandEqualFormAreParsed(t *testing.T) {
+	dir := t.TempDir()
+	gotDir, gotProxy, gotAdmin, code := parseAndInspect(t, []string{
+		"start", "-C=" + dir, "-p=18080", "--admin-port=18081",
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	if gotDir != dir || gotProxy != 18080 || gotAdmin != 18081 {
+		t.Fatalf("parsed (%q, %d, %d), want (%q, 18080, 18081)", gotDir, gotProxy, gotAdmin, dir)
+	}
+}
+
+func TestExtraPositionalArgsRejected(t *testing.T) {
+	for _, args := range [][]string{
+		{"start", "extra"},
+		{"version", "-p", "9000", "extra"},
+		{"-C", t.TempDir(), "status", "another"},
+	} {
+		var out bytes.Buffer
+		if code := run(args, &out); code == 0 {
+			t.Errorf("run(%v) accepted extra positional args", args)
+		}
+	}
+}
+
+func TestDaemonChildArgsCarryOverrides(t *testing.T) {
+	dir := t.TempDir()
+	oldDir, oldPort, oldAdmin := configDir, proxyPort, adminPort
+	oldSpawn, oldConfirm, oldWait := spawnDaemon, confirmDaemon, waitChild
+	t.Cleanup(func() {
+		configDir, proxyPort, adminPort = oldDir, oldPort, oldAdmin
+		spawnDaemon, confirmDaemon, waitChild = oldSpawn, oldConfirm, oldWait
+	})
+	configDir, proxyPort, adminPort = "", 0, 0
+
+	var childArgs []string
+	spawnDaemon = func(info daemon.ProcessInfo) (*daemon.ProcessInfo, error) {
+		childArgs = append([]string(nil), lastSpawnArgs...)
+		return &info, nil
+	}
+	confirmDaemon = func(daemon.ProcessInfo) bool { return true }
+	waitChild = func() {}
+
+	var out bytes.Buffer
+	if code := run([]string{"daemon", "-C", dir, "-p", "18080", "--admin-port", "18081"}, &out); code != 0 {
+		t.Fatalf("daemon exit code = %d, output = %q", code, out.String())
+	}
+	want := []string{internalDaemonFlag, "-C", dir, "-p", "18080", "--admin-port", "18081"}
+	if len(childArgs) != len(want) {
+		t.Fatalf("child args = %v, want %v", childArgs, want)
+	}
+	for i := range want {
+		if childArgs[i] != want[i] {
+			t.Fatalf("child args = %v, want %v", childArgs, want)
 		}
 	}
 }

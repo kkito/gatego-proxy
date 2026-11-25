@@ -99,7 +99,7 @@ gatego-proxy :80
 - 支持远程 HTTPS 上游。
 - 按 `Host` 匹配路由。
 - 支持启用 / 禁用单条路由。
-- 配置文件热加载，或管理 API 修改后立即生效。
+- 配置文件通过管理 API / Web UI 修改后立即生效，无需重启。
 - 管理 API：
   - 列表
   - 新增
@@ -257,7 +257,6 @@ gatego-proxy/
 │   │   ├── types.go
 │   │   ├── load.go
 │   │   ├── save.go
-│   │   ├── watcher.go
 │   │   └── *_test.go
 │   ├── router/
 │   │   ├── router.go
@@ -298,7 +297,7 @@ gatego-proxy/
 | 包 | 职责 |
 |---|---|
 | `cmd/gatego-proxy` | CLI 入口、daemon/pidfile、启动 HTTP 服务 |
-| `internal/config` | 配置结构、加载、保存、文件 watcher |
+| `internal/config` | 配置结构、加载、保存、校验、ConfigManager |
 | `internal/router` | 域名到路由的内存索引，线程安全读写 |
 | `internal/proxy` | 构建 `httputil.ReverseProxy`，转发请求 |
 | `internal/server` | 管理 API、静态资源 embed、HTTP handler 组装 |
@@ -320,20 +319,11 @@ cmd -> server -> proxy -> router -> config
 
 ---
 
-## 7. 热加载设计
+## 7. 配置即时生效设计
 
-第一阶段同时支持两种变更方式：
+第一阶段不实现文件 watcher。配置变更只通过管理 API / Web UI：读取当前配置 -> 修改副本 -> 原子写盘 -> 更新内存路由表，立即生效。
 
-### 7.1 文件变更
-
-`config.Watcher` 监听配置文件所在目录：
-
-- 轮询间隔：200ms debounce
-- 读取 `config.json`
-- 校验配置
-- 校验通过后原子替换内存配置
-
-### 7.2 管理 API 变更
+### 7.1 管理 API 变更
 
 管理 API 修改路由时：
 
@@ -342,7 +332,7 @@ cmd -> server -> proxy -> router -> config
 3. 写入 `config.json`（先写临时文件再 rename）。
 4. 调用 `ApplyConfig` 更新内存路由表。
 
-### 7.3 并发安全
+### 7.2 并发安全
 
 沿用 `llm-gatego` 套路：
 
@@ -412,15 +402,26 @@ cmd -> server -> proxy -> router -> config
 
 ## 9. CLI 设计
 
-沿用 `llm-gatego` 的标准库 `flag` 风格：
+沿用标准库 `flag` 风格。全局 flag 可以放在子命令之前或之后，两种写法等价：
 
 ```text
-gatego-proxy start  -C DIR -p PORT --admin-port PORT
+<command> [-C DIR] [-p PORT] [--admin-port PORT]
+[-C DIR] [-p PORT] [--admin-port PORT] <command>
+
+gatego-proxy start -C DIR -p PORT --admin-port PORT
 gatego-proxy daemon -C DIR -p PORT --admin-port PORT
-gatego-proxy stop   -C DIR
+gatego-proxy stop -C DIR
 gatego-proxy status -C DIR
 gatego-proxy version
 ```
+
+例如冒烟测试常用形式：
+
+```bash
+gatego-proxy start -C "$TMPDIR" -p 18080 --admin-port 18081
+```
+
+`__daemon` 是内部子进程标志，只接受 flag，不接受子命令。`run` 会跳过已知 flag 的值来定位子命令，只移除该子命令 token，再用现有 FlagSet 解析其余参数；未知命令和多余的位置参数会被拒绝。
 
 默认参数：
 
@@ -467,53 +468,24 @@ gatego-proxy version
 
 ## 11. Makefile 设计
 
-复用 `llm-gatego`：
+实际 Makefile 目标：
 
-```make
-.PHONY: build test web-build web-test clean all
-
-VERSION := $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
-LDFLAGS := -ldflags "-X main.version=$(VERSION)"
-NPM_GLOBAL := $(shell npm root -g)
-
-web-deps:
-	@mkdir -p web/node_modules
-	@if [ ! -e web/node_modules/lit ]; then ln -s $(NPM_GLOBAL)/lit web/node_modules/lit; fi
-	@if [ ! -e web/node_modules/vite ]; then ln -s $(NPM_GLOBAL)/vite web/node_modules/vite; fi
-
-web-build: web-deps
-	cd web && NODE_PATH=$(NPM_GLOBAL) vite build
-	rm -rf internal/server/dist
-	mkdir -p internal/server/dist
-	cp -R web/dist/. internal/server/dist/
-	touch internal/server/dist/.gitkeep
-
-test: web-build
-	go test ./...
-
-build: web-build
-	mkdir -p dist
-	go build $(LDFLAGS) -o dist/gatego-proxy ./cmd/gatego-proxy
-
-clean:
-	rm -rf dist internal/server/dist web/dist
+```text
+make test          # 仅 Go 单元测试，不依赖 web-build；E2E 在 internal/e2e，由 make e2etest 运行
+make web-test      # Vitest 前端单测
+make web-typecheck # tsc --noEmit 类型检查
+make e2etest       # go test -tags=e2e ./internal/e2e/
+make build         # web-build 后构建 dist/gatego-proxy
+make web-build     # Vite 构建并拷贝资源到 internal/server/dist
 ```
 
-当前机器需要在 shell 中加载 Go 环境变量：
-
-```bash
-source ~/.bashrc
-```
-
-因为已经配置：
+Go 工具链需要加入 PATH：
 
 ```bash
 export PATH=$PATH:/usr/local/go/bin
-export GOPATH=/root/go
-export GOPROXY=https://goproxy.cn,direct
-export GOSUMDB=sum.golang.google.cn
-export GOCACHE=/root/.cache/go-build
 ```
+
+运行 `make test` 不需要先执行 `make web-build`；`make build` 需要先执行（或依赖）`make web-build`。
 
 ---
 
@@ -583,14 +555,12 @@ curl -X POST http://127.0.0.1:81/api/routes \
 验收：
 
 ```bash
-go test ./...
-curl -H 'Host: a.test' http://127.0.0.1:8080/
+make test
 ```
 
-### M2：管理 API + 热加载
+### M2：管理 API + 即时生效
 
 - 配置保存
-- watcher
 - routes CRUD API
 - 原子更新
 
