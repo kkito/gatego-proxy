@@ -30,6 +30,14 @@ func (s *Server) RoutesHandler() http.Handler {
 	return s.routesHandler()
 }
 
+// AdminHandler serves the JSON API under /api/ and the embedded SPA at /.
+func (s *Server) AdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", s.RoutesHandler())
+	mux.Handle("/", staticHandler())
+	return mux
+}
+
 // ProxyHandler forwards requests according to the live router.
 func (s *Server) ProxyHandler() http.Handler {
 	return proxy.NewHandler(s.r, nil)
@@ -41,7 +49,7 @@ func (s *Server) ProxyHandler() http.Handler {
 func (s *Server) Run(ctx context.Context, proxyAddr, adminAddr string) error {
 	servers := []*http.Server{
 		{Addr: proxyAddr, Handler: s.ProxyHandler()},
-		{Addr: adminAddr, Handler: s.RoutesHandler()},
+		{Addr: adminAddr, Handler: s.AdminHandler()},
 	}
 	errCh := make(chan error, len(servers))
 	for _, srv := range servers {
