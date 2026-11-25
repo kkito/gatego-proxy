@@ -1,0 +1,6 @@
+dist/
+internal/server/dist/
+web/dist/
+web/node_modules/
+*.pid
+.superpowers/
