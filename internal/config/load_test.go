@@ -82,3 +82,23 @@ func TestLoadInvalidJSON(t *testing.T) {
 		t.Fatal("Load(invalid JSON) succeeded, want error")
 	}
 }
+
+func TestLoadLegacyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(readmeExampleJSON), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load legacy config: %v", err)
+	}
+	if cfg.TLSListen != "" {
+		t.Errorf("TLSListen = %q, want empty for legacy config", cfg.TLSListen)
+	}
+	if cfg.Auth.Enabled {
+		t.Error("Auth.Enabled = true, want false for legacy config")
+	}
+	if len(cfg.Routes) != 2 {
+		t.Fatalf("len(Routes) = %d, want 2", len(cfg.Routes))
+	}
+}

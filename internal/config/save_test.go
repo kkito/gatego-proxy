@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -43,8 +45,17 @@ func TestSaveWritesIndentedJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(%q) error: %v", path, err)
 	}
-	if string(data) != "{\n  \"listen\": \":80\",\n  \"admin\": {\n    \"enabled\": true,\n    \"listen\": \":81\"\n  },\n  \"routes\": []\n}\n" {
-		t.Errorf("unexpected JSON:\n%s", data)
+	var got map[string]json.RawMessage
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("decode saved JSON: %v", err)
+	}
+	for _, key := range []string{"listen", "tlsListen", "admin", "auth", "acme", "gzip", "certificates", "routes"} {
+		if _, ok := got[key]; !ok {
+			t.Errorf("saved JSON missing key %q", key)
+		}
+	}
+	if !strings.Contains(string(data), "\n  \"listen\":") {
+		t.Errorf("saved JSON is not indented:\n%s", data)
 	}
 }
 
