@@ -15,6 +15,14 @@ export class ApiError extends Error {
   }
 }
 
+export interface BasicAuth {
+  enabled: boolean
+  username: string
+  realm: string
+  ha1: string
+  password?: string
+}
+
 /** Route shape matching config.Route in the Go API. */
 export interface Route {
   id: string
@@ -24,6 +32,9 @@ export interface Route {
   scheme: string
   enabled: boolean
   preserveHost: boolean
+  hostHeader?: string
+  certificateID?: string
+  basicAuth?: BasicAuth
   createdAt: number
   updatedAt: number
 }
