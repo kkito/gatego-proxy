@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
+	"github.com/kkito/gatego-proxy/internal/cert"
 	"github.com/kkito/gatego-proxy/internal/config"
 	"github.com/kkito/gatego-proxy/internal/proxy"
 	"github.com/kkito/gatego-proxy/internal/router"
@@ -16,6 +18,8 @@ import (
 type Server struct {
 	cfg *config.ConfigManager
 	r   *router.Router
+	cm  *cert.Manager
+	renewedAt sync.Map // certificate ID -> time.Time of last explicit renew
 }
 
 // New returns a Server using cfg and r. The manager's onChange callback is
@@ -23,6 +27,22 @@ type Server struct {
 // it.
 func New(cfg *config.ConfigManager, r *router.Router) *Server {
 	return &Server{cfg: cfg, r: r}
+}
+
+// NewWithCert returns a Server with certificate management enabled.
+func NewWithCert(cfg *config.ConfigManager, r *router.Router, cm *cert.Manager) *Server {
+	return &Server{cfg: cfg, r: r, cm: cm}
+}
+
+// NewAdminHandler serves routes, settings, certificates and auth status.
+func (s *Server) NewAdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/api/", http.StatusMovedPermanently)
+	})
+	mux.Handle("/api/", s.extendedAPIHandler())
+	mux.Handle("/", staticHandler())
+	return mux
 }
 
 // RoutesHandler exposes the admin API only.

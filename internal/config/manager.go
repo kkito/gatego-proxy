@@ -40,6 +40,15 @@ func (m *ConfigManager) GetConfig() *Config {
 	return Clone(m.current)
 }
 
+// Live returns the current configuration pointer for read-only use by
+// in-process components that must observe metadata updates immediately.
+// Callers must not mutate the returned value; use Mutate or Apply instead.
+func (m *ConfigManager) Live() *Config {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.current
+}
+
 // Apply validates and persists cfg, then replaces the in-memory current
 // configuration and notifies onChange. On any error neither the file nor the
 // in-memory configuration changes, and onChange is not called.
