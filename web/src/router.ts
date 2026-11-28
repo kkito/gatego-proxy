@@ -68,3 +68,11 @@ export function startRouter(doc: Document = document, win: Window = window): () 
 export function stopRouter(): void {
   active?.stop()
 }
+
+/** Returns the active admin page derived from the URL path. */
+export function currentPage(): 'routes' | 'certificates' | 'settings' {
+  const path = location.pathname
+  if (path.startsWith('/certificates')) return 'certificates'
+  if (path.startsWith('/settings')) return 'settings'
+  return 'routes'
+}

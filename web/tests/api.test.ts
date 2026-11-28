@@ -104,3 +104,59 @@ describe('api', () => {
     expect(fetch).toHaveBeenLastCalledWith('/api/routes/abc/disable', expect.objectContaining({ method: 'POST' }))
   })
 })
+
+describe('extended api', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', vi.fn())
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('fetchSettings calls /api/settings', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: { listen: ':80' } }))
+    const { fetchSettings } = await import('../src/api.js')
+    const data = await fetchSettings()
+    expect(fetch).toHaveBeenCalledWith('/api/settings', undefined)
+    expect(data.listen).toBe(':80')
+  })
+
+  it('fetchCertificates unwraps arrays', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: [{ id: 'c1', domains: ['a.test'] }] }))
+    const { fetchCertificates } = await import('../src/api.js')
+    const data = await fetchCertificates()
+    expect(data[0]?.id).toBe('c1')
+  })
+
+  it('createCertificate posts to /api/certificates', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: { id: 'c2' } }))
+    const { createCertificate } = await import('../src/api.js')
+    await createCertificate({ name: 'c', domains: ['x.test'], provider: 'letsencrypt' })
+    const [path, opts] = vi.mocked(fetch).mock.calls[0]
+    expect(path).toBe('/api/certificates')
+    expect((opts as RequestInit).method).toBe('POST')
+  })
+
+  it('renewCertificate posts to the renew endpoint', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: { id: 'c1' } }))
+    const { renewCertificate } = await import('../src/api.js')
+    await renewCertificate('c1')
+    const [path, opts] = vi.mocked(fetch).mock.calls[0]
+    expect(path).toBe('/api/certificates/c1/renew')
+    expect((opts as RequestInit).method).toBe('POST')
+  })
+
+  it('deleteCertificate calls DELETE', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: { id: 'c1' } }))
+    const { deleteCertificate } = await import('../src/api.js')
+    await deleteCertificate('c1')
+    expect((vi.mocked(fetch).mock.calls[0][1] as RequestInit).method).toBe('DELETE')
+  })
+
+  it('fetchAuthStatus unwraps flags', async () => {
+    vi.mocked(fetch).mockImplementation(async () => jsonResponse({ ok: true, data: { enabled: false, authenticated: true } }))
+    const { fetchAuthStatus } = await import('../src/api.js')
+    const data = await fetchAuthStatus()
+    expect(data.authenticated).toBe(true)
+  })
+})
