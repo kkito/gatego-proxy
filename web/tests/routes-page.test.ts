@@ -128,3 +128,50 @@ describe('gp-routes', () => {
     expect(el.shadowRoot?.textContent).toContain('failed')
   })
 })
+
+describe('gp-routes extended fields', () => {
+  beforeEach(() => {
+    if (!customElements.get('gp-routes')) customElements.define('gp-routes', RoutesPage)
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => jsonResponse([routeA])))
+  })
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('renders host header, certificate select and basic auth controls', async () => {
+    const el = document.createElement('gp-routes') as RoutesPage
+    document.body.appendChild(el)
+    await flush(el)
+    const root = el.shadowRoot!
+    expect(root.querySelector('[name="hostHeader"]')).not.toBeNull()
+    expect(root.querySelector('[name="certificateID"]')).not.toBeNull()
+    expect(root.querySelector('[name="basicAuthEnabled"]')).not.toBeNull()
+    el.remove()
+  })
+
+  it('submits hostHeader and basicAuth password', async () => {
+    const el = document.createElement('gp-routes') as RoutesPage
+    document.body.appendChild(el)
+    await flush(el)
+    const root = el.shadowRoot!
+    const setInput = (name: string, value: string): void => {
+      const input = root.querySelector<HTMLInputElement>(`[name="${name}"]`)!
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    setInput('name', '站点')
+    setInput('domain', 'new.test')
+    setInput('target', '127.0.0.1:9000')
+    setInput('hostHeader', 'custom.example')
+    setInput('basicAuthUsername', 'u')
+    setInput('basicAuthPassword', 'p')
+    root.querySelector<HTMLInputElement>('[name="basicAuthEnabled"]')!.click()
+    root.querySelector<HTMLFormElement>('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    await flush(el, 5)
+    const call = vi.mocked(fetch).mock.calls.find(([, opts]) => (opts as RequestInit)?.method === 'POST')
+    expect(call).toBeDefined()
+    const body = JSON.parse((call![1] as RequestInit).body as string)
+    expect(body.hostHeader).toBe('custom.example')
+    expect(body.basicAuth.password).toBe('p')
+    expect(body.basicAuth.enabled).toBe(true)
+    el.remove()
+  })
+})

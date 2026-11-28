@@ -3,8 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kkito/gatego-proxy/internal/cert"
 	"github.com/kkito/gatego-proxy/internal/config"
 	"github.com/kkito/gatego-proxy/internal/router"
 )
@@ -466,4 +474,138 @@ func TestConcurrentCreatesAreSerialized(t *testing.T) {
 	} else if !json.Valid(raw) {
 		t.Fatal("config file is invalid JSON after concurrent writes")
 	}
+}
+
+func TestRunWithTLSServesHTTPSAndAdmin(t *testing.T) {
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "c.crt")
+	keyPath := filepath.Join(dir, "c.key")
+	writeSelfSignedPair(t, certPath, keyPath)
+
+	path := filepath.Join(dir, "config.json")
+	r := router.New()
+	cfg, err := config.NewManager(path, func(c *config.Config) { r.Replace(c.Routes) })
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	seed := config.DefaultConfig()
+	seed.TLSListen = ":0"
+	seed.Gzip.Enabled = false
+	seed.Certificates = []*config.Certificate{{ID: "c1", Domains: []string{"local.test"}, Provider: "custom"}}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	defer upstream.Close()
+	seed.Routes = []*config.Route{{ID: "r1", Domain: "local.test", Target: strings.TrimPrefix(upstream.URL, "http://"), Scheme: "http", Enabled: true}}
+	if err := cfg.Apply(seed); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	store, err := cert.NewStore(filepath.Join(dir, "certs"))
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	c := &config.Certificate{ID: "c1", Domains: []string{"local.test"}, Provider: "custom"}
+	if err := store.Save(c, mustReadFile(t, certPath), mustReadFile(t, keyPath)); err != nil {
+		t.Fatalf("Save cert: %v", err)
+	}
+	cm, err := cert.NewManager(cfg.Live, store, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	s := New(cfg, r)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ports := pickThreePorts(t)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.RunWithTLS(ctx, cfg, cm,
+			fmt.Sprintf("127.0.0.1:%d", ports[0]),
+			fmt.Sprintf("127.0.0.1:%d", ports[1]),
+			fmt.Sprintf("127.0.0.1:%d", ports[2]))
+	}()
+
+	adminURL := fmt.Sprintf("http://127.0.0.1:%d/api/health", ports[2])
+	waitForHTTP(t, adminURL, 3*time.Second)
+	httpsURL := fmt.Sprintf("https://127.0.0.1:%d/", ports[1])
+	tr := &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: "local.test"}, DisableCompression: true}
+	client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
+	req, _ := http.NewRequest(http.MethodGet, httpsURL, nil)
+	req.Host = "local.test"
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("HTTPS request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("HTTPS status = %d, want 200", resp.StatusCode)
+	}
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("RunWithTLS: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RunWithTLS did not stop on cancel")
+	}
+}
+
+func writeSelfSignedPair(t *testing.T, certPath, keyPath string) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "local.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create cert: %v", err)
+	}
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+}
+
+func mustReadFile(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %q: %v", path, err)
+	}
+	return data
+}
+
+func pickThreePorts(t *testing.T) [3]int {
+	t.Helper()
+	var out [3]int
+	for i := range out {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("pick port: %v", err)
+		}
+		out[i] = ln.Addr().(*net.TCPAddr).Port
+		_ = ln.Close()
+	}
+	return out
+}
+
+func waitForHTTP(t *testing.T, url string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(url)
+		if err == nil {
+			resp.Body.Close()
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("server at %s did not become ready", url)
 }

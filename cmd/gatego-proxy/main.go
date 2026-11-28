@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kkito/gatego-proxy/internal/cert"
 	"github.com/kkito/gatego-proxy/internal/config"
 	"github.com/kkito/gatego-proxy/internal/daemon"
 	"github.com/kkito/gatego-proxy/internal/logger"
@@ -36,6 +37,7 @@ var (
 	configDir string
 	proxyPort int
 	adminPort int
+	tlsPort   int
 )
 
 // lastSpawnArgs records the argv of the most recent daemon child spawn.
@@ -74,6 +76,7 @@ func newFlagSet() *flag.FlagSet {
 	fs.StringVar(&configDir, "C", config.DefaultDir(), "configuration directory")
 	fs.IntVar(&proxyPort, "p", 80, "proxy listen port")
 	fs.IntVar(&adminPort, "admin-port", 81, "admin API listen port")
+	fs.IntVar(&tlsPort, "tls-port", 0, "HTTPS listen port (0 keeps the configured value)")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), `Usage: gatego-proxy [flags] <command> [flags]
 
@@ -99,7 +102,7 @@ Flags:
 // never consume a separate value. This lets the command appear before or after
 // any combination of flags.
 func findCommandToken(args []string) (int, bool) {
-	valueFlags := map[string]bool{"-C": true, "-p": true, "--admin-port": true}
+	valueFlags := map[string]bool{"-C": true, "-p": true, "--admin-port": true, "--tls-port": true}
 	for i := 0; i < len(args); i++ {
 		tok := args[i]
 		if tok == "--" {
@@ -240,12 +243,24 @@ func runStart() int {
 	cfg := manager.GetConfig()
 	r.Replace(cfg.Routes)
 
-	srv := server.New(manager, r)
+	store, err := cert.NewStore(filepath.Join(cfgDir, "certs"))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gatego-proxy: cert store: %v\n", err)
+		return 1
+	}
+	certManager, err := cert.NewManager(manager.Live, store, nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gatego-proxy: cert manager: %v\n", err)
+		return 1
+	}
+
+	srv := server.NewWithCert(manager, r, certManager)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go certManager.RunRenewLoop(ctx, 6*time.Hour)
 
-	log.Info("starting gatego-proxy", "version", version, "listen", cfg.Listen, "admin", cfg.Admin.Listen)
-	if err := srv.Run(ctx, cfg.Listen, cfg.Admin.Listen); err != nil {
+	log.Info("starting gatego-proxy", "version", version, "listen", cfg.Listen, "tls", cfg.TLSListen, "admin", cfg.Admin.Listen)
+	if err := srv.RunWithTLS(ctx, manager, certManager, cfg.Listen, cfg.TLSListen, cfg.Admin.Listen); err != nil {
 		log.Error("server stopped", "error", err)
 		return 1
 	}
@@ -262,6 +277,9 @@ func applyOverrides(manager *config.ConfigManager) error {
 		if adminPort != 0 {
 			c.Admin.Enabled = true
 			c.Admin.Listen = fmt.Sprintf(":%d", adminPort)
+		}
+		if tlsPort != 0 {
+			c.TLSListen = fmt.Sprintf(":%d", tlsPort)
 		}
 		return nil
 	})

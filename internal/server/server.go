@@ -3,10 +3,14 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
+	"github.com/kkito/gatego-proxy/internal/cert"
 	"github.com/kkito/gatego-proxy/internal/config"
 	"github.com/kkito/gatego-proxy/internal/proxy"
 	"github.com/kkito/gatego-proxy/internal/router"
@@ -16,6 +20,8 @@ import (
 type Server struct {
 	cfg *config.ConfigManager
 	r   *router.Router
+	cm  *cert.Manager
+	renewedAt sync.Map // certificate ID -> time.Time of last explicit renew
 }
 
 // New returns a Server using cfg and r. The manager's onChange callback is
@@ -23,6 +29,22 @@ type Server struct {
 // it.
 func New(cfg *config.ConfigManager, r *router.Router) *Server {
 	return &Server{cfg: cfg, r: r}
+}
+
+// NewWithCert returns a Server with certificate management enabled.
+func NewWithCert(cfg *config.ConfigManager, r *router.Router, cm *cert.Manager) *Server {
+	return &Server{cfg: cfg, r: r, cm: cm}
+}
+
+// NewAdminHandler serves routes, settings, certificates and auth status.
+func (s *Server) NewAdminHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/api/", http.StatusMovedPermanently)
+	})
+	mux.Handle("/api/", s.extendedAPIHandler())
+	mux.Handle("/", staticHandler())
+	return mux
 }
 
 // RoutesHandler exposes the admin API only.
@@ -43,23 +65,77 @@ func (s *Server) AdminHandler() http.Handler {
 	return mux
 }
 
-// ProxyHandler forwards requests according to the live router.
+// ProxyHandler forwards requests according to the live router, with gzip
+// settings taken from the current configuration.
 func (s *Server) ProxyHandler() http.Handler {
-	return proxy.NewHandler(s.r, nil)
+	return proxy.NewHandlerWithOptions(s.r, nil, s.cfg.GetConfig().Gzip)
 }
 
 // Run serves the proxy and admin listeners until ctx is cancelled or either
 // server fails. Shutdown is graceful, and the first non-ErrServerClosed error
 // is returned.
 func (s *Server) Run(ctx context.Context, proxyAddr, adminAddr string) error {
-	servers := []*http.Server{
+	return s.runServers(ctx, []*http.Server{
 		{Addr: proxyAddr, Handler: s.ProxyHandler()},
 		{Addr: adminAddr, Handler: s.AdminHandler()},
+	})
+}
+
+// RunWithTLS serves HTTP, optional HTTPS and the admin listener. HTTP-01
+// challenge paths are handled before host-based routing.
+func (s *Server) RunWithTLS(ctx context.Context, cfg *config.ConfigManager, cm *cert.Manager, proxyAddr, tlsAddr, adminAddr string) error {
+	baseProxy := s.ProxyHandler()
+	proxyHandler := baseProxy
+	if cm != nil {
+		challenge := cm.HTTPHandler()
+		proxyHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasPrefix(r.URL.Path, "/.well-known/acme-challenge/") {
+				challenge.ServeHTTP(w, r)
+				return
+			}
+			baseProxy.ServeHTTP(w, r)
+		})
 	}
+	servers := []*http.Server{{Addr: proxyAddr, Handler: proxyHandler}}
+	if tlsAddr != "" && cm != nil {
+		tlsCfg := cm.TLSConfig()
+		tlsCfg.NextProtos = []string{"http/1.1", "acme-tls/1"}
+		servers = append(servers, &http.Server{Addr: tlsAddr, Handler: proxyHandler, TLSConfig: tlsCfg})
+	}
+	adminConfig := cfg.GetConfig().Admin
+	adminHandler := s.NewAdminHandler()
+	if adminConfig.Enabled {
+		adminHandler = digestAuth(func() *config.AuthConfig { return &cfg.Live().Auth })(adminHandler)
+	}
+	if adminConfig.TLSEnabled && cm != nil && adminConfig.CertificateID != "" {
+		servers = append(servers, &http.Server{Addr: adminAddr, Handler: adminHandler, TLSConfig: adminTLSConfig(cm, adminConfig.CertificateID)})
+	} else {
+		servers = append(servers, &http.Server{Addr: adminAddr, Handler: adminHandler})
+	}
+	return s.runServers(ctx, servers)
+}
+
+func adminTLSConfig(cm *cert.Manager, id string) *tls.Config {
+	base := cm.TLSConfig()
+	original := base.GetCertificate
+	base.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		_ = id
+		return original(hello)
+	}
+	return base
+}
+
+func (s *Server) runServers(ctx context.Context, servers []*http.Server) error {
 	errCh := make(chan error, len(servers))
 	for _, srv := range servers {
 		go func(srv *http.Server) {
-			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			var err error
+			if srv.TLSConfig != nil {
+				err = srv.ListenAndServeTLS("", "")
+			} else {
+				err = srv.ListenAndServe()
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- err
 				return
 			}

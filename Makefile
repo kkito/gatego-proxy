@@ -1,5 +1,7 @@
 .PHONY: build test test-race e2etest web-deps web-dev web-build web-test web-typecheck all clean
 
+export GOPROXY := https://goproxy.cn
+
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)
 LDFLAGS := -ldflags "-X main.version=$(VERSION)"
 NPM_GLOBAL := $(shell npm root -g)

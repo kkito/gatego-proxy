@@ -14,6 +14,51 @@ func Validate(cfg *Config) error {
 		return fmt.Errorf("config is nil")
 	}
 
+	if cfg.Auth.Enabled {
+		if cfg.Auth.Username == "" {
+			return fmt.Errorf("auth.username is empty")
+		}
+		if !isHA1(cfg.Auth.HA1) {
+			return fmt.Errorf("auth.ha1 is invalid")
+		}
+	}
+	if challenge := cfg.ACME.Challenge; challenge != "" && challenge != "http-01" && challenge != "tls-alpn-01" {
+		return fmt.Errorf("invalid acme challenge %q", challenge)
+	}
+	if cfg.Gzip.MinBytes < 0 {
+		return fmt.Errorf("gzip.minBytes is negative")
+	}
+
+	certIDs := make(map[string]struct{}, len(cfg.Certificates))
+	for i, c := range cfg.Certificates {
+		if c == nil {
+			return fmt.Errorf("certificates[%d] is nil", i)
+		}
+		if c.ID == "" {
+			return fmt.Errorf("certificates[%d]: id is empty", i)
+		}
+		if _, exists := certIDs[c.ID]; exists {
+			return fmt.Errorf("certificates[%d]: duplicate id %q", i, c.ID)
+		}
+		certIDs[c.ID] = struct{}{}
+		if len(c.Domains) == 0 {
+			return fmt.Errorf("certificates[%d]: domains is empty", i)
+		}
+		for _, domain := range c.Domains {
+			if util.NormalizeHost(domain) == "" {
+				return fmt.Errorf("certificates[%d]: invalid domain %q", i, domain)
+			}
+		}
+		if c.Provider != "letsencrypt" && c.Provider != "custom" {
+			return fmt.Errorf("certificates[%d]: invalid provider %q", i, c.Provider)
+		}
+	}
+	if ref := cfg.Admin.CertificateID; ref != "" {
+		if _, exists := certIDs[ref]; !exists {
+			return fmt.Errorf("admin.certificateID %q not found", ref)
+		}
+	}
+
 	ids := make(map[string]struct{}, len(cfg.Routes))
 	domains := make(map[string]struct{}, len(cfg.Routes))
 	for i, route := range cfg.Routes {
@@ -48,6 +93,31 @@ func Validate(cfg *Config) error {
 		if _, _, err := net.SplitHostPort(route.Target); err != nil {
 			return fmt.Errorf("routes[%d]: invalid target %q: %w", i, route.Target, err)
 		}
+		if ref := route.CertificateID; ref != "" {
+			if _, exists := certIDs[ref]; !exists {
+				return fmt.Errorf("routes[%d]: certificateID %q not found", i, ref)
+			}
+		}
+		if route.BasicAuth.Enabled {
+			if route.BasicAuth.Username == "" {
+				return fmt.Errorf("routes[%d]: basicAuth.username is empty", i)
+			}
+			if !isHA1(route.BasicAuth.HA1) {
+				return fmt.Errorf("routes[%d]: basicAuth.ha1 is invalid", i)
+			}
+		}
 	}
 	return nil
+}
+
+func isHA1(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return false
+		}
+	}
+	return true
 }

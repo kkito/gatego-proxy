@@ -216,3 +216,83 @@ func TestNewHandlerHostWithPortNormalized(t *testing.T) {
 		t.Fatalf("body = %q, want %q", got, want)
 	}
 }
+
+func TestHostHeaderOverridesPreserveHost(t *testing.T) {
+	seen := make(chan string, 1)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Host
+	}))
+	defer upstream.Close()
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream: %v", err)
+	}
+	r := route("host.test", u.Host, "http", true)
+	r.HostHeader = "custom.example"
+	h := NewHandler(newRouter(r), nil)
+	rec := get(t, h, "host.test", "http://host.test/path")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if got := <-seen; got != "custom.example" {
+		t.Fatalf("upstream Host = %q, want custom.example", got)
+	}
+}
+
+func TestSSEStream(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i := 1; i <= 3; i++ {
+			_, _ = io.WriteString(w, "data:"+string(rune('0'+i))+"\n\n")
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer upstream.Close()
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream: %v", err)
+	}
+	h := NewHandler(newRouter(route("sse.test", u.Host, "http", false)), nil)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://sse.test/events", nil)
+	req.Host = "sse.test"
+	h.ServeHTTP(rec, req)
+	if got, want := rec.Body.String(), "data:1\n\ndata:2\n\ndata:3\n\n"; got != want {
+		t.Fatalf("SSE body = %q, want %q", got, want)
+	}
+}
+
+func TestWebSocketUpgradePassthrough(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Connection"), "Upgrade") {
+			t.Error("upstream did not receive Connection: Upgrade")
+		}
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", "websocket")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	defer upstream.Close()
+	u, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream: %v", err)
+	}
+	h := NewHandler(newRouter(route("ws.test", u.Host, "http", false)), nil)
+	proxyServer := httptest.NewServer(h)
+	defer proxyServer.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, proxyServer.URL+"/ws", nil)
+	req.Host = "ws.test"
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("upgrade request: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("status = %d, want 101", resp.StatusCode)
+	}
+	if got := resp.Header.Get("Upgrade"); got != "websocket" {
+		t.Fatalf("Upgrade = %q, want websocket", got)
+	}
+}

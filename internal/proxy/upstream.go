@@ -13,6 +13,10 @@ func newDirector(route *config.Route) func(*http.Request) {
 	return func(out *http.Request) {
 		out.URL.Scheme = route.Scheme
 		out.URL.Host = route.Target
+		if route.HostHeader != "" {
+			out.Host = route.HostHeader
+			return
+		}
 		if route.PreserveHost {
 			return
 		}

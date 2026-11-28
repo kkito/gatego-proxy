@@ -222,6 +222,8 @@ func (s *Server) mutate(w http.ResponseWriter, fn func(*config.Config) error) bo
 	switch {
 	case errors.Is(err, errRouteNotFound):
 		writeAPIError(w, http.StatusNotFound, "ROUTE_NOT_FOUND", err.Error())
+	case errors.Is(err, errCertificateNotFound):
+		writeAPIError(w, http.StatusNotFound, "CERTIFICATE_NOT_FOUND", err.Error())
 	case isDuplicateDomain(err):
 		writeAPIError(w, http.StatusBadRequest, "DUPLICATE_DOMAIN", err.Error())
 	default:
