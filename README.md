@@ -2,11 +2,11 @@
 
 Go 实现的轻量统一入口反向代理服务，目标是用一个二进制替代简单场景下的 Nginx Proxy Manager。
 
-当前项目处于设计阶段。第一阶段的重点非常明确：
+当前项目已实现 HTTP/HTTPS 代理、证书管理、Digest 管理口认证与流式转发。核心能力：
 
 > 统一 HTTP 入口，根据请求域名把流量转发到对应上游服务。上游可以是本机端口，也可以是远程域名加端口。
 
-证书、访问控制、统计日志、复杂重写等功能暂不纳入第一阶段。
+支持 Let's Encrypt ACME（HTTP-01 / TLS-ALPN-01）自动签发与续签、自定义证书、管理口 Digest 登录、站点 Basic Auth、gzip、WebSocket 与 SSE。访问日志、统计、路径重写、负载均衡暂不提供。
 
 ---
 
@@ -113,11 +113,10 @@ gatego-proxy :80
   - 删除路由
   - 启用 / 禁用
 
-### 3.2 暂不做
+### 3.2 已支持与暂不做
 
-- TLS 证书 / Let's Encrypt / ACME。
-- 访问控制 / Basic Auth / IP 白名单。
-- 访问日志与统计面板。
+- 已支持：TLS 证书 / Let's Encrypt / ACME、管理口 Digest 登录、站点 Basic Auth、gzip、WebSocket、SSE、自定义出站 Host。
+- 暂不做：IP 白名单、访问日志与统计面板。
 - SQLite 持久化。
 - 路径重写、Header 重写。
 - 负载均衡、健康检查。
@@ -628,11 +627,46 @@ gatego-proxy stop
 5. SQLite 持久化。
 6. 健康检查与被动剔除。
 7. 负载均衡。
-8. TLS 证书管理。
-9. Basic Auth / IP 白名单。
-10. Web UI 美化与操作审计。
+8. IP 白名单。
+9. 操作审计。
 
 ---
+
+
+---
+
+## 17. HTTPS、证书与管理口认证配置示例
+
+```json
+{
+  "listen": ":80",
+  "tlsListen": ":443",
+  "admin": { "enabled": true, "listen": ":81", "tlsEnabled": false, "certificateID": "" },
+  "auth": { "enabled": true, "username": "admin", "realm": "gatego-proxy", "ha1": "8493fbc53ba582fb4c044c456bdc40eb" },
+  "acme": { "enabled": true, "email": "admin@example.com", "challenge": "http-01", "cacheDir": "" },
+  "gzip": { "enabled": true, "minBytes": 1024 },
+  "certificates": [{
+    "id": "c1", "name": "example", "domains": ["example.com"],
+    "provider": "letsencrypt", "status": "active",
+    "certPath": "", "keyPath": "", "notBefore": 0, "notAfter": 0,
+    "renewAt": 0, "lastError": "", "createdAt": 0, "updatedAt": 0
+  }],
+  "routes": [{
+    "id": "r1", "name": "app", "domain": "example.com",
+    "target": "127.0.0.1:3000", "scheme": "http", "enabled": true,
+    "hostHeader": "origin.internal", "certificateID": "c1",
+    "basicAuth": { "enabled": false, "username": "", "realm": "站点", "ha1": "" }
+  }]
+}
+```
+
+- 密码只在提交时通过 `password` 字段传入，配置与管理 API 仅保存并返回 HA1（`MD5(username:realm:password)` 的小写十六进制）。
+- 管理口 `auth.enabled=true` 时使用 HTTP Digest 认证（MD5、qop=auth，带 nonce/nc 防重放）；代理流量不受影响。
+- 管理口 `admin.tlsEnabled=true` 时与管理 HTTPS 共用同一套证书与 SNI 选择机制。建议开启管理口 HTTPS 后再启用登录，避免 HTTP 明文传输凭据。
+- `--tls-port` 可覆盖 HTTPS 监听端口，`--port` / `--admin-port` 分别覆盖 HTTP 与管理口。
+- 证书页可新建 ACME 证书、立即续签、删除；到期前 30 天自动续签，删除只移除本地证书与配置，不向 CA 吊销。
+- 路由 `hostHeader` 优先于 `preserveHost` 与上游 Host；Basic Auth 启用后会覆盖上游收到的 `Authorization`。
+- gzip 跳过 101 升级、SSE / 流式响应、已压缩响应与小响应；WebSocket 使用真实 Hijack，不受压缩影响。
 
 ## 16. 当前结论
 
