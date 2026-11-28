@@ -28,6 +28,9 @@ func TestFlagDefaults(t *testing.T) {
 	if got := set.Lookup("admin-port").DefValue; got != "81" {
 		t.Errorf("--admin-port default = %q, want 81", got)
 	}
+	if got := set.Lookup("tls-port").DefValue; got != "0" {
+		t.Errorf("--tls-port default = %q, want 0", got)
+	}
 	if err := set.Parse(nil); err != nil {
 		t.Fatalf("parse empty args: %v", err)
 	}
@@ -384,5 +387,40 @@ func TestVersionDefaultNotEmpty(t *testing.T) {
 func TestNoArgsFails(t *testing.T) {
 	if code := run(nil, io.Discard); code == 0 {
 		t.Fatal("no arguments returned exit code 0")
+	}
+}
+
+func TestTLSFlagParsed(t *testing.T) {
+	oldDir, oldProxy, oldAdmin, oldTLS := configDir, proxyPort, adminPort, tlsPort
+	t.Cleanup(func() { configDir, proxyPort, adminPort, tlsPort = oldDir, oldProxy, oldAdmin, oldTLS })
+	configDir, proxyPort, adminPort, tlsPort = "", 0, 0, 0
+
+	oldDispatch, oldStart := dispatch, startWithFlags
+	t.Cleanup(func() { dispatch, startWithFlags = oldDispatch, oldStart })
+	dispatch = func(string, io.Writer, string, int, int) int { return 0 }
+	startWithFlags = func(string, int, int) int { return 0 }
+	var out bytes.Buffer
+	if code := run([]string{"-p", "18080", "--tls-port", "18443", "--admin-port", "18081", "start"}, &out); code != 0 {
+		t.Fatalf("run exit = %d, output = %q", code, out.String())
+	}
+	if tlsPort != 18443 {
+		t.Fatalf("tlsPort = %d, want 18443", tlsPort)
+	}
+}
+
+func TestApplyOverridesTLSPort(t *testing.T) {
+	old := tlsPort
+	t.Cleanup(func() { tlsPort = old })
+	path := filepath.Join(t.TempDir(), "config.json")
+	m, err := config.NewManager(path, nil)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	tlsPort = 18443
+	if err := applyOverrides(m); err != nil {
+		t.Fatalf("applyOverrides: %v", err)
+	}
+	if got := m.GetConfig().TLSListen; got != ":18443" {
+		t.Fatalf("TLSListen = %q, want :18443", got)
 	}
 }
