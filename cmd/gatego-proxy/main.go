@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -276,7 +277,12 @@ func applyOverrides(manager *config.ConfigManager) error {
 		}
 		if adminPort != 0 {
 			c.Admin.Enabled = true
-			c.Admin.Listen = fmt.Sprintf(":%d", adminPort)
+			// Keep a configured host (e.g. 127.0.0.1:81) instead of always
+			// rewriting to :<port>. A bare ":81" (or empty) still gets the
+			// CLI port applied so existing configs keep working.
+			if host, _, err := net.SplitHostPort(c.Admin.Listen); err != nil || host == "" {
+				c.Admin.Listen = fmt.Sprintf(":%d", adminPort)
+			}
 		}
 		if tlsPort != 0 {
 			c.TLSListen = fmt.Sprintf(":%d", tlsPort)

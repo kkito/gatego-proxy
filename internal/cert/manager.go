@@ -17,12 +17,12 @@ import (
 
 // Manager issues, stores and selects TLS certificates.
 type Manager struct {
-	store        *Store
-	cfg          func() *config.Config
-	onChange     func(*config.Certificate)
-	acme         *autocert.Manager
-	acmeClient   *acme.Client
-	promptTOS    bool
+	store      *Store
+	cfg        func() *config.Config
+	onChange   func(*config.Certificate)
+	acme       *autocert.Manager
+	acmeClient *acme.Client
+	promptTOS  bool
 }
 
 // NewManager builds a Manager using an ACME client derived from the live
@@ -154,8 +154,10 @@ func (m *Manager) Renew(ctx context.Context, id string) error {
 	if len(found.Domains) == 0 {
 		return m.recordFailure(found, errors.New("no domains"))
 	}
-	if err := m.acme.Cache.Delete(ctx, found.Domains[0]); err != nil {
-		return m.recordFailure(found, err)
+	if m.acme.Cache != nil {
+		if err := m.acme.Cache.Delete(ctx, found.Domains[0]); err != nil && !errors.Is(err, ErrCacheMiss) {
+			return m.recordFailure(found, err)
+		}
 	}
 	pair, err := m.acme.GetCertificate(&tls.ClientHelloInfo{ServerName: found.Domains[0]})
 	if err != nil {

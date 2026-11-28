@@ -10,11 +10,15 @@ import (
 	"os"
 	"path/filepath"
 
+	"golang.org/x/crypto/acme/autocert"
+
 	"github.com/kkito/gatego-proxy/internal/config"
 )
 
-// ErrCacheMiss mirrors autocert.Cache's cache-miss sentinel.
-var ErrCacheMiss = errors.New("certificate cache miss")
+// ErrCacheMiss is autocert's cache-miss sentinel. autocert compares cache
+// errors with a direct == check, so returning a look-alike error breaks
+// first-time certificate issuance (TLS handshake fails with cache miss).
+var ErrCacheMiss = autocert.ErrCacheMiss
 
 // Store persists certificate and key material as files in a directory.
 type Store struct {
@@ -75,7 +79,7 @@ func (c cache) Get(_ context.Context, key string) ([]byte, error) {
 	path := filepath.Join(c.store.dir, ".acme-"+key+".pem")
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrCacheMiss
+		return nil, autocert.ErrCacheMiss
 	}
 	return data, err
 }
