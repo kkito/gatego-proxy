@@ -11,6 +11,12 @@ import (
 // route's upstream scheme and target. It never holds router locks.
 func newDirector(route *config.Route) func(*http.Request) {
 	return func(out *http.Request) {
+		// Preserve the original client Host for upstream apps that build
+		// absolute URLs. ReverseProxy only rewrites out.Host below; the
+		// incoming Request.Host is still available here in the Director.
+		if original := out.Host; original != "" {
+			out.Header.Set("X-Forwarded-Host", original)
+		}
 		out.URL.Scheme = route.Scheme
 		out.URL.Host = route.Target
 		if route.HostHeader != "" {

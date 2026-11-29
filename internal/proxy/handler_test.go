@@ -296,3 +296,33 @@ func TestWebSocketUpgradePassthrough(t *testing.T) {
 		t.Fatalf("Upgrade = %q, want websocket", got)
 	}
 }
+
+func TestPreserveHostDoesNotSetForwardedHostButDirectorAlwaysDoes(t *testing.T) {
+	// X-Forwarded-Host must carry the original Host even when preserveHost is
+	// false (the default) so upstream apps can reconstruct absolute URLs.
+	var gotFwd, gotHost string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotFwd = r.Header.Get("X-Forwarded-Host")
+		gotHost = r.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer up.Close()
+	target := strings.TrimPrefix(up.URL, "http://")
+	r := router.New()
+	r.Replace([]*config.Route{{ID: "r", Domain: "app.test", Target: target, Scheme: "http", Enabled: true}})
+	srv := httptest.NewServer(NewHandler(r, nil))
+	defer srv.Close()
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req.Host = "app.test:8080"
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	resp.Body.Close()
+	if gotFwd != "app.test:8080" {
+		t.Fatalf("X-Forwarded-Host = %q, want original Host", gotFwd)
+	}
+	if gotHost != target {
+		t.Fatalf("upstream Host = %q, want target %q", gotHost, target)
+	}
+}

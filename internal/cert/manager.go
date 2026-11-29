@@ -3,9 +3,11 @@ package cert
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -76,12 +78,32 @@ func (m *Manager) hostPolicy(ctx context.Context, host string) error {
 			continue
 		}
 		for _, domain := range c.Domains {
-			if util.NormalizeHost(domain) == host {
+			if domainCoversHost(domain, host) {
 				return nil
 			}
 		}
 	}
 	return fmt.Errorf("host %q is not configured for ACME", host)
+}
+
+// domainCoversHost reports whether a configured domain (which may be a
+// single-label wildcard like "*.example.com") covers host. Wildcards match
+// exactly one label; the bare apex domain is not covered.
+func domainCoversHost(domain, host string) bool {
+	d := util.NormalizeHost(domain)
+	h := util.NormalizeHost(host)
+	if d == "" || h == "" {
+		return false
+	}
+	if d == h {
+		return true
+	}
+	if strings.HasPrefix(d, "*.") {
+		suffix := d[1:] // ".example.com"
+		i := strings.IndexByte(h, '.')
+		return i > 0 && h[i:] == suffix
+	}
+	return false
 }
 
 // HTTPHandler serves ACME HTTP-01 challenges. Non-challenge paths return 404
@@ -111,7 +133,7 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 			continue
 		}
 		for _, domain := range c.Domains {
-			if util.NormalizeHost(domain) == host {
+			if domainCoversHost(domain, host) {
 				return m.store.Load(c)
 			}
 		}
@@ -121,12 +143,31 @@ func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 			continue
 		}
 		for _, domain := range c.Domains {
-			if util.NormalizeHost(domain) == host {
-				return m.acme.GetCertificate(&tls.ClientHelloInfo{ServerName: domain})
+			if !domainCoversHost(domain, host) {
+				continue
 			}
+			// Pass the requested host (not the wildcard pattern) so autocert
+			// can match a cached wildcard certificate via its own policy.
+			pair, err := m.acme.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
+			if err != nil {
+				return nil, err
+			}
+			// First-time issuance via TLS handshake goes through autocert
+			// directly; sync metadata so the admin API reflects reality.
+			m.syncMetadata(c, pair)
+			return pair, nil
 		}
 	}
 	return nil, fmt.Errorf("no certificate for %q", host)
+}
+
+// syncMetadata updates a Certificate record from an issued/loaded pair and
+// notifies the config manager so changes are persisted.
+func (m *Manager) syncMetadata(c *config.Certificate, pair *tls.Certificate) {
+	if pair == nil {
+		return
+	}
+	m.recordSuccess(c, pair)
 }
 
 // Renew reissues or refreshes certificate id and updates its metadata.
@@ -168,6 +209,14 @@ func (m *Manager) Renew(ctx context.Context, id string) error {
 }
 
 func (m *Manager) recordSuccess(c *config.Certificate, pair *tls.Certificate) {
+	if pair.Leaf == nil && len(pair.Certificate) > 0 {
+		if leaf, err := x509.ParseCertificate(pair.Certificate[0]); err == nil {
+			pair.Leaf = leaf
+		}
+	}
+	if pair.Leaf == nil {
+		return
+	}
 	now := time.Now()
 	c.Status = "active"
 	c.LastError = ""

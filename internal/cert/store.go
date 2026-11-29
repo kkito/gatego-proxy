@@ -52,6 +52,10 @@ func (s *Store) Save(c *config.Certificate, certPEM, keyPEM []byte) error {
 // Load reads the certificate and key for c from disk.
 func (s *Store) Load(c *config.Certificate) (*tls.Certificate, error) {
 	certPath, keyPath := s.paths(c.ID)
+	// External certificate paths (e.g. certs renewed by lego) take priority.
+	if c.CertPath != "" && c.KeyPath != "" {
+		certPath, keyPath = c.CertPath, c.KeyPath
+	}
 	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return nil, fmt.Errorf("load cert %q: %w", c.ID, err)

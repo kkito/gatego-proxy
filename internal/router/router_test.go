@@ -96,3 +96,35 @@ func TestRouterConcurrentReplaceAndLookup(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRouterWildcardDomain(t *testing.T) {
+	r := New()
+	wild := route("wild", "*.dr.kkito.cn", true)
+	exact := route("exact", "test.dr.kkito.cn", true)
+	r.Replace([]*config.Route{wild, exact})
+
+	// Exact route wins over wildcard.
+	if got, ok := r.Lookup("test.dr.kkito.cn:443"); !ok || got != exact {
+		t.Fatalf("exact match: got=%v ok=%v, want exact route", got, ok)
+	}
+	// Other subdomains hit the wildcard.
+	if got, ok := r.Lookup("foo.dr.kkito.cn"); !ok || got != wild {
+		t.Fatalf("wildcard match: got=%v ok=%v, want wildcard route", got, ok)
+	}
+	// Bare domain must not match the wildcard.
+	if got, ok := r.Lookup("dr.kkito.cn"); ok || got != nil {
+		t.Fatalf("bare domain matched wildcard: got=%v ok=%v", got, ok)
+	}
+	// Deep subdomains must not match a single-label wildcard.
+	if got, ok := r.Lookup("a.b.dr.kkito.cn"); ok || got != nil {
+		t.Fatalf("deep subdomain matched wildcard: got=%v ok=%v", got, ok)
+	}
+}
+
+func TestRouterWildcardDisabled(t *testing.T) {
+	r := New()
+	r.Replace([]*config.Route{route("w", "*.dr.kkito.cn", false)})
+	if got, ok := r.Lookup("foo.dr.kkito.cn"); ok || got != nil {
+		t.Fatalf("disabled wildcard matched: got=%v ok=%v", got, ok)
+	}
+}

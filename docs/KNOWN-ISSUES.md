@@ -1,33 +1,57 @@
-# gatego-proxy 已知问题（部署到 dedirock 时发现，2026-11-29）
+# gatego-proxy 已知问题与修复记录
 
-部署到 `dr.kkito.cn` 时发现并已在本地修复以下问题（代码改动未提交，需项目侧 review/merge）：
+部署到 dedirock（`dr.kkito.cn`）时发现的问题。修复均已提交（commit `d813966` + 后续修复）。
 
-## 1. ACME 首次签发失败：`certificate cache miss`（**阻断性问题**）
+## 已修复
 
-`internal/cert/store.go` 的 `cache.Get` 返回自定义 `ErrCacheMiss`，但 `autocert` 用 `err != ErrCacheMiss` 直接比较自己的哨兵值，导致首次 HTTPS 握手报 TLS internal error，永远不触发签发。
+### 1. ACME 首次签发失败：`certificate cache miss`（阻断性）
 
-**修复**：返回 `autocert.ErrCacheMiss`（直接导入 `golang.org/x/crypto/acme/autocert`）。
+`cache.Get` 返回自定义 `ErrCacheMiss`，但 autocert 用 `err != ErrCacheMiss` 直接比较自己的哨兵值，导致首次 HTTPS 握手永远不签发。
 
-## 2. `POST /api/certificates/{id}/renew` 首次 renew 失败
+**修复**：返回 `autocert.ErrCacheMiss`。
 
-`internal/cert/manager.go` 的 `Renew()` 里 `m.acme.Cache.Delete()` 对不存在的缓存条目返回 `ErrCacheMiss` 被当成致命错误。
+### 2. `POST /api/certificates/{id}/renew` 首次 renew 失败
 
-**修复**：忽略 `errors.Is(err, ErrCacheMiss)`，继续走签发流程。
+`Renew()` 里 `Cache.Delete()` 对不存在的条目返回 `ErrCacheMiss` 被当成致命错误。
 
-## 3. 管理口 `admin.listen` 配置被 CLI 强制覆盖
+**修复**：忽略 cache miss 错误。
 
-`cmd/gatego-proxy/main.go` 的 `applyOverrides()` 无条件把 `c.Admin.Listen` 改成 `:<adminPort>`，配置文件里写 `127.0.0.1:81` 无效，管理口公网暴露。
+### 3. 管理口 `admin.listen` 配置被 CLI 强制覆盖
 
-**修复**：用 `net.SplitHostPort` 判断，只有 host 为空时才应用 CLI 端口。注意：修复后需停服务改配置再启动（运行中通过 API 保存配置会把内存里的旧值写回磁盘）。
+`applyOverrides()` 无条件把 `c.Admin.Listen` 改成 `:<adminPort>`，配置 `127.0.0.1:81` 无效。
 
-## 4. 功能缺口（未修，属于增强需求）
+**修复**：用 `net.SplitHostPort` 判断，仅 host 为空时应用 CLI 端口。
 
-- **通配符路由**：`internal/router` 只做精确 Host 匹配，`*.dr.kkito.cn` 这种泛域名无法路由
-- **DNS-01 ACME**：只支持 http-01 / tls-alpn-01，无法签泛域名证书
-- **X-Forwarded-Host**：反向代理不设置该头，上游拿不到原始域名（可用 `preserveHost=true` 绕过）
+### 4. 按需签发后证书元数据未更新
 
-## 5. 按需签发后证书元数据未更新（轻微，不影响功能）
+首次 HTTPS 握手经 autocert 签发成功后没有更新 Certificate 的 status/时间，API 一直显示 error。
 
-首次 HTTPS 握手通过 `GetCertificate` → `autocert` 签发成功后，`Manager.GetCertificate()` 没有调用 `recordSuccess()`，所以管理 API 里证书仍显示 `status: error, lastError: certificate cache miss`，尽管证书文件已存在且 HTTPS 正常工作。重启服务后 autocert 从缓存加载，状态也不会自动修正。
+**修复**：`GetCertificate()` 签发成功后调用 `syncMetadata()` → `recordSuccess()`；`recordSuccess` 支持从原始 DER 解析 Leaf。
 
-**建议**：在 `GetCertificate()` 签发成功后同步更新对应 Certificate 的 status/NotBefore/NotAfter/RenewAt。
+### 5. 通配符域名路由缺失
+
+只支持精确 Host 匹配，`*.dr.kkito.cn` 泛解析能到机器但返回 404。
+
+**修复**：`Router` 增加 wildcards map，支持单标签 `*.domain` 匹配；精确路由优先；bare apex 和多层子域不匹配。
+
+### 6. 通配符证书域名匹配缺失
+
+`hostPolicy` / `GetCertificate` 只做精确字符串比较，`*.dr.kkito.cn` 证书无法用于 `foo.dr.kkito.cn` 的 SNI。
+
+**修复**：`domainCoversHost()` helper，单标签通配匹配；`GetCertificate` 传请求 host（不是通配模式）给 autocert。
+
+### 7. 外部证书路径 `certPath`/`keyPath` 被忽略
+
+配置/API 有这两个字段，但 `Store.Load()` 只按 ID 找内部路径，导致外部工具（lego）签的证书无法通过 API 配进来。
+
+**修复**：`Store.Load()` 优先使用 `c.CertPath`/`c.KeyPath`。
+
+### 8. 不传 X-Forwarded-Host
+
+反向代理默认把 Host 改成上游地址，上游应用拿不到原始域名（影响生成绝对 URL）。
+
+**修复**：Director 总是设置 `X-Forwarded-Host` 为原始 Host（`preserveHost` / `hostHeader` 行为不变）。
+
+## 仍有的限制
+
+- **gatego-proxy 内置 ACME 不支持 DNS-01**：无法通过管理 API 直接签 `*.dr.kkito.cn` 泛域名证书。当前部署用外部 lego + west.cn exec hook 签证书，再以 `provider: custom` + `certPath/keyPath` 导入（见 `machines/dedirock/README.md`）。如需在 gatego-proxy 内原生支持 DNS-01，需引入 lego 库或自行实现 ACME DNS-01 状态机，属于更大改造。

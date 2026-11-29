@@ -3,8 +3,11 @@ package cert
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +153,78 @@ func TestTLSConfigIncludesALPN(t *testing.T) {
 		if !found {
 			t.Errorf("NextProtos missing %q: %v", proto, tc.NextProtos)
 		}
+	}
+}
+
+func TestGetCertificateLERecordsMetadataOnFirstIssue(t *testing.T) {
+	// A local ACME directory stub is complex; instead verify the helper that
+	// syncs metadata from a certificate is called with a valid pair.
+	cfg := config.DefaultConfig()
+	c := &config.Certificate{ID: "c1", Domains: []string{"le.test"}, Provider: "letsencrypt", Status: "error", LastError: "certificate cache miss"}
+	cfg.Certificates = []*config.Certificate{c}
+	var notified *config.Certificate
+	m := newTestManager(t, cfg, func(cc *config.Certificate) { notified = cc })
+	pair, err := tls.X509KeyPair(testCertPEM(t))
+	if err != nil {
+		t.Fatalf("X509KeyPair: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	pair.Leaf = leaf
+	m.syncMetadata(c, &pair)
+	if c.Status != "active" || c.LastError != "" || c.NotAfter == 0 || c.RenewAt == 0 {
+		t.Fatalf("metadata not synced: %+v", c)
+	}
+	if notified != c {
+		t.Fatal("onChange not called after metadata sync")
+	}
+}
+
+func TestWildcardCertificateDomainsCoverSubdomains(t *testing.T) {
+	cases := []struct {
+		domain string
+		host   string
+		want   bool
+	}{
+		{"*.dr.kkito.cn", "foo.dr.kkito.cn", true},
+		{"*.dr.kkito.cn", "dr.kkito.cn", false},
+		{"*.dr.kkito.cn", "a.b.dr.kkito.cn", false},
+		{"dr.kkito.cn", "dr.kkito.cn", true},
+		{"DR.KKITO.CN:443", "dr.kkito.cn", true},
+	}
+	for _, tc := range cases {
+		if got := domainCoversHost(tc.domain, tc.host); got != tc.want {
+			t.Errorf("domainCoversHost(%q,%q) = %v, want %v", tc.domain, tc.host, got, tc.want)
+		}
+	}
+}
+
+func TestCustomCertificateExternalPaths(t *testing.T) {
+	dir := t.TempDir()
+	certPEM, keyPEM := testCertPEM(t)
+	cp := filepath.Join(dir, "external.crt")
+	kp := filepath.Join(dir, "external.key")
+	if err := os.WriteFile(cp, certPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kp, keyPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.DefaultConfig()
+	c := &config.Certificate{ID: "ext", Domains: []string{"wild.dr.kkito.cn"}, Provider: "custom", CertPath: cp, KeyPath: kp}
+	cfg.Certificates = []*config.Certificate{c}
+	m := newTestManager(t, cfg, nil)
+	got, err := m.GetCertificate(&tls.ClientHelloInfo{ServerName: "foo.dr.kkito.cn"})
+	// wildcard domain in cert SAN may not cover; use exact configured domain
+	if err != nil {
+		got, err = m.GetCertificate(&tls.ClientHelloInfo{ServerName: "wild.dr.kkito.cn"})
+	}
+	if err != nil {
+		t.Fatalf("GetCertificate with external paths: %v", err)
+	}
+	if len(got.Certificate) == 0 {
+		t.Fatal("empty cert from external paths")
 	}
 }
