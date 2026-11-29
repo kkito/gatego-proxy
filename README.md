@@ -474,9 +474,11 @@ make test          # 仅 Go 单元测试，不依赖 web-build；E2E 在 interna
 make web-test      # Vitest 前端单测
 make web-typecheck # tsc --noEmit 类型检查
 make e2etest       # go test -tags=e2e ./internal/e2e/
-make build         # web-build 后构建 dist/gatego-proxy
+make build         # web-build 后构建 dist/gatego-proxy（静态 + strip，8.5MB）
 make web-build     # Vite 构建并拷贝资源到 internal/server/dist
 ```
+
+正式构建使用 `CGO_ENABLED=0` + `-s -w`（静态链接 + strip）。体积、内存、启动时间的实测对比，以及为什么不用动态链接（含共享库内存的实际分析），见 [docs/build-and-runtime.md](docs/build-and-runtime.md)。
 
 Go 工具链需要加入 PATH：
 
