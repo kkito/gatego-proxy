@@ -48,8 +48,24 @@ API 请求 -> ConfigManager.Mutate(Clone + 修改)
 
 校验失败返回错误，不写盘、不替换内存配置。
 
+## Stream passthrough (SNI 分流)
+
+`TLSListen`（默认 `:443`）不再直接交给 `http.Server`：入口先读取首个 TLS ClientHello 的 SNI，再按规则分流。
+
+```
+ClientHello -> SNI 命中 streamRules?
+                 是 -> TCP 原始字节流转发到 Trojan / VLESS Reality 后端（不终止 TLS）
+                 否 -> 回放已读字节给 http.Server（证书、ACME、HTTP 路由逻辑不变）
+```
+
+- 透传域名不签发证书；证书域名、HTTP 路由域名与透传域名三者互斥，由配置校验保证。
+- ClientHello 中 ALPN 含 `acme-tls/1` 的连接始终回退到 `http.Server`，保证 TLS-ALPN-01 续签可用。
+- 同一端口号的 UDP listener 处理 Hysteria2 QUIC 流量：解析 QUIC v1 Initial 的 ClientHello 后按 SNI 转发，UDP session 按客户端地址 + 规则 ID 复用，空闲 30 秒过期；无法解析的包直接丢弃。
+- **已知限制**：真实 QUIC Initial 的 CRYPTO 帧是加密的，当前实现只能解析未加密的测试向量；真实 Hysteria2 客户端的 UDP 分流尚不可用。要支持真实流量需要实现 QUIC Initial 的密钥派生与解密。
+- 透传规则通过 `/api/streams` 管理，变更经 `ConfigManager.Mutate` 写盘后替换 `stream.Router`，无需重启。
+
 ## 测试
 
 - `make test`：Go 单元测试，排除 `internal/e2e`。
-- `make e2etest`：`internal/e2e` 下的 E2E（build tag `e2e`），覆盖 HTTP/HTTPS、流式、gzip 与管理 API。
+- `make e2etest`：`internal/e2e` 下的 E2E（build tag `e2e`），覆盖 HTTP/HTTPS、流式、gzip、管理 API 以及 SNI 分流（TCP/UDP passthrough）。
 - `make web-test` / `make web-typecheck`：前端 Vitest + TypeScript 检查。

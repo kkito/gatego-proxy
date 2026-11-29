@@ -670,6 +670,28 @@ gatego-proxy stop
 - 路由 `hostHeader` 优先于 `preserveHost` 与上游 Host；Basic Auth 启用后会覆盖上游收到的 `Authorization`。
 - gzip 跳过 101 升级、SSE / 流式响应、已压缩响应与小响应；WebSocket 使用真实 Hijack，不受压缩影响。
 
+## 16. 透传规则（Trojan / Hysteria2 / VLESS Reality）
+
+共用 HTTPS 端口（默认 `:443`）：入口先读取 TLS ClientHello 的 SNI。
+命中透传域名时把原始 TCP 字节流转发给后端，不终止 TLS；未命中则回退给现有 HTTPS 站点处理。
+证书域名、HTTP 路由域名与透传域名不能重复，配置校验会拒绝冲突。
+
+配置示例：
+
+```json
+{
+  "streamRules": [
+    { "id": "s1", "name": "trojan", "domain": "trojan.example.com", "protocol": "trojan", "target": "127.0.0.1:443", "enabled": true },
+    { "id": "s2", "name": "hy2", "domain": "hy2.example.com", "protocol": "hy2", "target": "127.0.0.1:443", "enabled": true },
+    { "id": "s3", "name": "vless", "domain": "vless.example.com", "protocol": "vless-reality", "target": "127.0.0.1:8443", "enabled": true }
+  ]
+}
+```
+
+管理 API：`GET/POST /api/streams`、`GET/PUT/DELETE /api/streams/{id}`、`POST /api/streams/{id}/enable|disable`；Web UI 中的“透传”页面提供同样操作。
+
+**已知限制**：Hysteria2 的 UDP 分流仅支持 QUIC v1 ClientHello 解析；真实 QUIC Initial 的 CRYPTO 帧是加密的，当前实现无法从真实 Hysteria2 流量中提取 SNI，无法识别的包会被丢弃。TCP 透传（Trojan / VLESS Reality）不受此限制。
+
 ## 16. 当前结论
 
 项目名：
