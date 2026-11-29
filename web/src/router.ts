@@ -70,8 +70,9 @@ export function stopRouter(): void {
 }
 
 /** Returns the active admin page derived from the URL path. */
-export function currentPage(): 'routes' | 'certificates' | 'settings' {
+export function currentPage(): 'routes' | 'streams' | 'certificates' | 'settings' {
   const path = location.pathname
+  if (path.startsWith('/streams')) return 'streams'
   if (path.startsWith('/certificates')) return 'certificates'
   if (path.startsWith('/settings')) return 'settings'
   return 'routes'

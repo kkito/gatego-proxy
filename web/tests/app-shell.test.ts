@@ -10,6 +10,7 @@ describe('gp-app-shell', () => {
     const text = el.shadowRoot?.textContent ?? ''
     expect(text).toContain('站点')
     expect(text).toContain('证书')
+    expect(text).toContain('透传')
     expect(text).toContain('设置')
     expect(text).toContain('代理')
     el.remove()

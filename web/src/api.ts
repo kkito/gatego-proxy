@@ -157,3 +157,39 @@ export function deleteCertificate(id: string): Promise<Certificate> {
 export function fetchAuthStatus(): Promise<AuthStatus> {
   return api<AuthStatus>('/api/auth/status')
 }
+
+
+/** Stream passthrough rule managed by the admin API. */
+export interface StreamRule {
+  id: string
+  name: string
+  domain: string
+  protocol: 'trojan' | 'hy2' | 'vless-reality'
+  target: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export type StreamInput = Partial<StreamRule>
+
+export function fetchStreams(): Promise<StreamRule[]> {
+  return api<StreamRule[]>('/api/streams')
+}
+
+export function createStream(input: StreamInput): Promise<StreamRule> {
+  return post<StreamRule>('/api/streams', input)
+}
+
+export function updateStream(id: string, input: StreamInput): Promise<StreamRule> {
+  return jsonRequest<StreamRule>('PUT', `/api/streams/${encodeURIComponent(id)}`, input)
+}
+
+export function deleteStream(id: string): Promise<StreamRule> {
+  return jsonRequest<StreamRule>('DELETE', `/api/streams/${encodeURIComponent(id)}`)
+}
+
+export function setStreamEnabled(id: string, enabled: boolean): Promise<StreamRule> {
+  const suffix = enabled ? 'enable' : 'disable'
+  return jsonRequest<StreamRule>('POST', `/api/streams/${encodeURIComponent(id)}/${suffix}`)
+}

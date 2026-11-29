@@ -57,7 +57,7 @@ export class AppShell extends LitElement {
 
   static properties = { page: { state: true } }
 
-  declare page: 'routes' | 'certificates' | 'settings'
+  declare page: 'routes' | 'streams' | 'certificates' | 'settings'
 
   connectedCallback(): void {
     super.connectedCallback()
@@ -90,6 +90,7 @@ export class AppShell extends LitElement {
           <div class="brand">gatego / 控制台</div>
           <nav>
             ${this.navButton('站点', '/routes', 'routes')}
+            ${this.navButton('透传', '/streams', 'streams')}
             ${this.navButton('证书', '/certificates', 'certificates')}
             ${this.navButton('设置', '/settings', 'settings')}
           </nav>

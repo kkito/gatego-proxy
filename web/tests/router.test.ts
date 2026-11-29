@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { currentPath, navigate, startRouter, stopRouter, subscribe } from '../src/router.js'
+import { currentPage, currentPath, navigate, startRouter, stopRouter, subscribe } from '../src/router.js'
 
 describe('router', () => {
   beforeEach(() => {
@@ -91,5 +91,10 @@ describe('router', () => {
     expect(listener).toHaveBeenCalledTimes(3)
     thirdStop()
     unsubscribe()
+  })
+
+  it('currentPage reports streams', () => {
+    history.replaceState({}, '', '/streams')
+    expect(currentPage()).toBe('streams')
   })
 })
