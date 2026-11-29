@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +16,7 @@ import (
 	"github.com/kkito/gatego-proxy/internal/config"
 	"github.com/kkito/gatego-proxy/internal/proxy"
 	"github.com/kkito/gatego-proxy/internal/router"
+	"github.com/kkito/gatego-proxy/internal/stream"
 )
 
 // Server wires the shared configuration manager and router into HTTP handlers.
@@ -21,6 +24,10 @@ type Server struct {
 	cfg *config.ConfigManager
 	r   *router.Router
 	cm  *cert.Manager
+	sr  *stream.Router
+	// tlsListener is an optional test hook: when set, RunWithTLS serves on it
+	// instead of binding tlsAddr.
+	tlsListener net.Listener
 	renewedAt sync.Map // certificate ID -> time.Time of last explicit renew
 }
 
@@ -34,6 +41,12 @@ func New(cfg *config.ConfigManager, r *router.Router) *Server {
 // NewWithCert returns a Server with certificate management enabled.
 func NewWithCert(cfg *config.ConfigManager, r *router.Router, cm *cert.Manager) *Server {
 	return &Server{cfg: cfg, r: r, cm: cm}
+}
+
+// NewWithStreamRouter installs the live stream-rule router used for SNI demux.
+func (s *Server) NewWithStreamRouter(sr *stream.Router) *Server {
+	s.sr = sr
+	return s
 }
 
 // NewAdminHandler serves routes, settings, certificates and auth status.
@@ -96,21 +109,54 @@ func (s *Server) RunWithTLS(ctx context.Context, cfg *config.ConfigManager, cm *
 			baseProxy.ServeHTTP(w, r)
 		})
 	}
-	servers := []*http.Server{{Addr: proxyAddr, Handler: proxyHandler}}
+	servers := []*http.Server{}
+	if proxyAddr != "" {
+		servers = append(servers, &http.Server{Addr: proxyAddr, Handler: proxyHandler})
+	}
 	if tlsAddr != "" && cm != nil {
 		tlsCfg := cm.TLSConfig()
 		tlsCfg.NextProtos = []string{"http/1.1", "acme-tls/1"}
-		servers = append(servers, &http.Server{Addr: tlsAddr, Handler: proxyHandler, TLSConfig: tlsCfg})
+		tlsHTTPServer := &http.Server{Addr: tlsAddr, Handler: proxyHandler, TLSConfig: tlsCfg}
+		listener := s.tlsListener
+		if listener == nil {
+			var err error
+			listener, err = net.Listen("tcp", tlsAddr)
+			if err != nil {
+				return err
+			}
+		}
+		sr := s.sr
+		if sr == nil {
+			sr = stream.NewRouter()
+		}
+		demux := stream.NewTCPDemux(sr.Lookup, nil)
+		demux.Fallback = func(conn net.Conn) {
+			if err := stream.ServeOneConn(tlsHTTPServer, conn); err != nil {
+				slog.Debug("stream: TLS fallback serve failed", "error", err)
+			}
+		}
+		go func() {
+			if err := demux.Serve(listener); err != nil && !errors.Is(err, net.ErrClosed) {
+				slog.Warn("stream: demux stopped", "error", err)
+			}
+		}()
+		defer func() { _ = listener.Close() }()
 	}
 	adminConfig := cfg.GetConfig().Admin
 	adminHandler := s.NewAdminHandler()
 	if adminConfig.Enabled {
 		adminHandler = digestAuth(func() *config.AuthConfig { return &cfg.Live().Auth })(adminHandler)
 	}
-	if adminConfig.TLSEnabled && cm != nil && adminConfig.CertificateID != "" {
-		servers = append(servers, &http.Server{Addr: adminAddr, Handler: adminHandler, TLSConfig: adminTLSConfig(cm, adminConfig.CertificateID)})
-	} else {
-		servers = append(servers, &http.Server{Addr: adminAddr, Handler: adminHandler})
+	if adminConfig.Enabled {
+		if adminConfig.TLSEnabled && cm != nil && adminConfig.CertificateID != "" {
+			servers = append(servers, &http.Server{Addr: adminAddr, Handler: adminHandler, TLSConfig: adminTLSConfig(cm, adminConfig.CertificateID)})
+		} else {
+			servers = append(servers, &http.Server{Addr: adminAddr, Handler: adminHandler})
+		}
+	}
+	if len(servers) == 0 {
+		<-ctx.Done()
+		return nil
 	}
 	return s.runServers(ctx, servers)
 }

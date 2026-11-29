@@ -191,8 +191,5 @@ func SniffClientHello(conn net.Conn) (ClientHelloInfo, net.Conn, error) {
 	prefix = append(prefix, header...)
 	prefix = append(prefix, body...)
 	info, err := ParseClientHello(prefix)
-	if err != nil {
-		return info, NewBufferedConn(conn, prefix), err
-	}
-	return info, NewBufferedConn(conn, prefix), nil
+	return info, NewBufferedConn(conn, prefix), err
 }

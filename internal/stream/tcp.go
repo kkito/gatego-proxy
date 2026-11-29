@@ -45,6 +45,9 @@ func (d *TCPDemux) handle(conn net.Conn) {
 	info, buffered, err := SniffClientHello(conn)
 	if err != nil {
 		slog.Debug("stream: ClientHello sniff failed", "error", err)
+		if buffered == nil {
+			buffered = conn
+		}
 		if d.Fallback != nil {
 			d.Fallback(buffered)
 		} else {
@@ -116,10 +119,11 @@ func ServeOneConn(srv *http.Server, conn net.Conn) error {
 	if srv.Handler == nil {
 		srv.Handler = http.DefaultServeMux
 	}
+	addr := conn.LocalAddr()
 	if srv.TLSConfig != nil {
 		conn = tls.Server(conn, srv.TLSConfig)
 	}
-	one := &oneConnListener{ch: make(chan net.Conn, 1), addr: conn.LocalAddr()}
+	one := &oneConnListener{ch: make(chan net.Conn, 1), addr: addr}
 	conn = &closingConn{Conn: conn, listener: one}
 	one.ch <- conn
 	err := srv.Serve(one)
