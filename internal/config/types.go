@@ -34,6 +34,20 @@ type Route struct {
 	UpdatedAt     int64           `json:"updatedAt"`
 }
 
+// StreamRule describes a domain whose raw TCP/UDP traffic is relayed to a
+// backend without TLS termination. Protocol is one of trojan, hy2, or
+// vless-reality.
+type StreamRule struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Domain    string `json:"domain"`
+	Protocol  string `json:"protocol"`
+	Target    string `json:"target"`
+	Enabled   bool   `json:"enabled"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
 // AdminConfig controls the separate management listener.
 type AdminConfig struct {
 	Enabled       bool   `json:"enabled"`
@@ -92,6 +106,7 @@ type Config struct {
 	Gzip         GzipConfig    `json:"gzip"`
 	Certificates []*Certificate `json:"certificates"`
 	Routes       []*Route      `json:"routes"`
+	StreamRules  []*StreamRule `json:"streamRules"`
 }
 
 // DefaultConfig returns the standard first-run configuration.
@@ -103,7 +118,8 @@ func DefaultConfig() *Config {
 		Auth:      AuthConfig{Realm: "gatego-proxy"},
 		ACME:      ACMEConfig{Enabled: true, Challenge: "http-01"},
 		Gzip:      GzipConfig{Enabled: true, MinBytes: 1024},
-		Routes:    []*Route{},
+		Routes:      []*Route{},
+		StreamRules: []*StreamRule{},
 	}
 }
 
@@ -125,6 +141,15 @@ func Clone(cfg *Config) *Config {
 			if route != nil {
 				copied := *route
 				out.Routes[i] = &copied
+			}
+		}
+	}
+	if cfg.StreamRules != nil {
+		out.StreamRules = make([]*StreamRule, len(cfg.StreamRules))
+		for i, rule := range cfg.StreamRules {
+			if rule != nil {
+				copied := *rule
+				out.StreamRules[i] = &copied
 			}
 		}
 	}

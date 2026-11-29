@@ -107,6 +107,60 @@ func Validate(cfg *Config) error {
 			}
 		}
 	}
+
+	streamIDs := make(map[string]struct{}, len(cfg.StreamRules))
+	streamDomains := make(map[string]struct{}, len(cfg.StreamRules))
+	routeDomains := make(map[string]struct{}, len(cfg.Routes))
+	for _, route := range cfg.Routes {
+		if route != nil {
+			routeDomains[util.NormalizeHost(route.Domain)] = struct{}{}
+		}
+	}
+	certDomains := make(map[string]struct{})
+	for _, cert := range cfg.Certificates {
+		if cert == nil {
+			continue
+		}
+		for _, domain := range cert.Domains {
+			certDomains[util.NormalizeHost(domain)] = struct{}{}
+		}
+	}
+	for i, rule := range cfg.StreamRules {
+		if rule == nil {
+			return fmt.Errorf("streamRules[%d] is nil", i)
+		}
+		if rule.ID == "" {
+			return fmt.Errorf("streamRules[%d]: id is empty", i)
+		}
+		if _, exists := streamIDs[rule.ID]; exists {
+			return fmt.Errorf("streamRules[%d]: duplicate id %q", i, rule.ID)
+		}
+		streamIDs[rule.ID] = struct{}{}
+
+		domain := util.NormalizeHost(rule.Domain)
+		if domain == "" {
+			return fmt.Errorf("streamRules[%d]: domain is empty", i)
+		}
+		if _, exists := streamDomains[domain]; exists {
+			return fmt.Errorf("streamRules[%d]: duplicate domain %q", i, domain)
+		}
+		streamDomains[domain] = struct{}{}
+		if _, exists := routeDomains[domain]; exists {
+			return fmt.Errorf("streamRules[%d]: domain %q conflicts with routes or certificates", i, domain)
+		}
+		if _, exists := certDomains[domain]; exists {
+			return fmt.Errorf("streamRules[%d]: domain %q conflicts with routes or certificates", i, domain)
+		}
+
+		switch strings.ToLower(rule.Protocol) {
+		case "trojan", "hy2", "vless-reality":
+		default:
+			return fmt.Errorf("streamRules[%d]: invalid protocol %q", i, rule.Protocol)
+		}
+		if _, _, err := net.SplitHostPort(rule.Target); err != nil {
+			return fmt.Errorf("streamRules[%d]: invalid target %q: %w", i, rule.Target, err)
+		}
+	}
 	return nil
 }
 
