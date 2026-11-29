@@ -28,6 +28,7 @@ type Server struct {
 	// tlsListener is an optional test hook: when set, RunWithTLS serves on it
 	// instead of binding tlsAddr.
 	tlsListener net.Listener
+	udp        *stream.UDPDemux
 	renewedAt sync.Map // certificate ID -> time.Time of last explicit renew
 }
 
@@ -47,6 +48,12 @@ func NewWithCert(cfg *config.ConfigManager, r *router.Router, cm *cert.Manager) 
 func (s *Server) NewWithStreamRouter(sr *stream.Router) *Server {
 	s.sr = sr
 	return s
+}
+
+// SetTLSListener supplies an already-bound listener for the TLS demux path.
+// When unset, RunWithTLS binds tlsAddr itself. Useful for tests using :0.
+func (s *Server) SetTLSListener(ln net.Listener) {
+	s.tlsListener = ln
 }
 
 // NewAdminHandler serves routes, settings, certificates and auth status.
@@ -141,6 +148,24 @@ func (s *Server) RunWithTLS(ctx context.Context, cfg *config.ConfigManager, cm *
 			}
 		}()
 		defer func() { _ = listener.Close() }()
+
+		// Hysteria2 uses UDP on the same port. Bind failure is non-fatal:
+		// TCP HTTPS and passthrough continue to work.
+		if udpAddr, err := net.ResolveUDPAddr("udp", tlsAddr); err == nil {
+			udpConn, err := net.ListenUDP("udp", udpAddr)
+			if err == nil {
+				demuxUDP := stream.NewUDPDemux(sr.Lookup)
+				s.udp = demuxUDP
+				go func() {
+					if err := demuxUDP.Serve(udpConn); err != nil {
+						slog.Debug("stream: UDP demux stopped", "error", err)
+					}
+				}()
+				defer func() { _ = demuxUDP.Close(); _ = udpConn.Close() }()
+			} else {
+				slog.Warn("stream: UDP listen failed", "error", err)
+			}
+		}
 	}
 	adminConfig := cfg.GetConfig().Admin
 	adminHandler := s.NewAdminHandler()

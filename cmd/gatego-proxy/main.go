@@ -23,6 +23,7 @@ import (
 	"github.com/kkito/gatego-proxy/internal/logger"
 	"github.com/kkito/gatego-proxy/internal/router"
 	"github.com/kkito/gatego-proxy/internal/server"
+	"github.com/kkito/gatego-proxy/internal/stream"
 )
 
 // version is injected at build time via -ldflags "-X main.version=...".
@@ -211,14 +212,20 @@ var startWithFlags = func(_ string, _, _ int) int { return runStart() }
 
 // loadManager loads (or creates) the configuration and installs the router
 // change callback.
-func loadManager(dir string, r *router.Router) (*config.ConfigManager, error) {
+func loadManager(dir string, r *router.Router) (*config.ConfigManager, *stream.Router, error) {
 	path := filepath.Join(dir, "config.json")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return config.NewManager(path, func(c *config.Config) {
+	sr := stream.NewRouter()
+	manager, err := config.NewManager(path, func(c *config.Config) {
 		r.Replace(c.Routes)
+		sr.Replace(c.StreamRules)
 	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return manager, sr, nil
 }
 
 // runStart runs the proxy in the foreground until a signal arrives.
@@ -230,7 +237,7 @@ func runStart() int {
 		cfgDir = config.DefaultDir()
 	}
 	r := router.New()
-	manager, err := loadManager(cfgDir, r)
+	manager, sr, err := loadManager(cfgDir, r)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gatego-proxy: load config: %v\n", err)
 		return 1
@@ -243,6 +250,7 @@ func runStart() int {
 
 	cfg := manager.GetConfig()
 	r.Replace(cfg.Routes)
+	sr.Replace(cfg.StreamRules)
 
 	store, err := cert.NewStore(filepath.Join(cfgDir, "certs"))
 	if err != nil {
@@ -255,7 +263,7 @@ func runStart() int {
 		return 1
 	}
 
-	srv := server.NewWithCert(manager, r, certManager)
+	srv := server.NewWithCert(manager, r, certManager).NewWithStreamRouter(sr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go certManager.RunRenewLoop(ctx, 6*time.Hour)
